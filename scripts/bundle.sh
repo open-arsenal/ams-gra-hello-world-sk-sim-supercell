@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # scripts/bundle.sh — Produce a release artifact tar for supercell.
 #
-# Usage: scripts/bundle.sh <variant> <tag>
+# Usage: scripts/bundle.sh <variant> <tag> <arch>
 #   variant: "runtime" or "devkit"
 #   tag:     release tag, e.g. "v2026.03.25"
+#   arch:    architecture string, e.g. "amd64" or "arm64"
 #
-# Outputs: ./<project>-<tag>.tar.gz or ./<project>-<tag>-devkit.tar.gz
+# Outputs: ./<project>-<tag>-<arch>.tar.gz or ./<project>-<tag>-devkit-<arch>.tar.gz
 # Exit 0 on success, non-zero on failure.
 
 set -euo pipefail
 
 PROJECT="supercell"
-VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag>}"
-TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag>}"
+VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
@@ -26,14 +28,14 @@ if [[ "$VARIANT" != "runtime" && "$VARIANT" != "devkit" ]]; then
 fi
 
 if [[ "$VARIANT" == "devkit" ]]; then
-  BUNDLE_DIR="${PROJECT}-${TAG}-devkit"
+  BUNDLE_DIR="${PROJECT}-${TAG}-devkit-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 else
-  BUNDLE_DIR="${PROJECT}-${TAG}"
+  BUNDLE_DIR="${PROJECT}-${TAG}-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 fi
 
-echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT}) ==="
+echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT} / ${ARCH}) ==="
 
 require_file() {
   local path="$1"
@@ -45,7 +47,9 @@ require_file() {
 
 set_compose_image() {
   local path="$1"
-  sed -i -E 's#^([[:space:]]*image:[[:space:]]*[^[:space:]#]+):latest#\1:'"${TAG}"'#' "$path"
+  local image_name="$2"
+  local image_ref="$3"
+  sed -i -E 's|^( *image: ).*/'"${image_name}"':.*$|\1'"${image_ref}"'|' "$path"
 }
 
 # Clean
@@ -54,18 +58,19 @@ mkdir -p "${BUNDLE_DIR}/images"
 
 # ── Save container images ─────────────────────────────────────────────────────
 echo "Saving runtime images..."
-buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}.tar:${REGISTRY}:${TAG}"
+buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}-${ARCH}.tar:${REGISTRY}:${TAG}"
 
-buildah push "${REGISTRY}/jsbsim:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-jsbsim-${TAG}.tar:${REGISTRY}/jsbsim:${TAG}"
+buildah push "${REGISTRY}/jsbsim:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-jsbsim-${TAG}-${ARCH}.tar:${REGISTRY}/jsbsim:${TAG}"
 
 if [[ "$VARIANT" == "devkit" ]]; then
   echo "Saving builder images..."
-  buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}.tar:${REGISTRY}/builder:${TAG}"
+  buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}-${ARCH}.tar:${REGISTRY}/builder:${TAG}"
 fi
 
 # ── Copy compose, config ──────────────────────────────────────────────────────
 cp compose.yaml "${BUNDLE_DIR}/compose.yaml"
-set_compose_image "${BUNDLE_DIR}/compose.yaml"
+set_compose_image "${BUNDLE_DIR}/compose.yaml" "jsbsim" "${REGISTRY}/jsbsim:${TAG}"
+set_compose_image "${BUNDLE_DIR}/compose.yaml" "supercell" "${REGISTRY}:${TAG}"
 cp env.example "${BUNDLE_DIR}/env.example"
 cp -r config "${BUNDLE_DIR}/config"
 
@@ -111,7 +116,7 @@ if [[ "$VARIANT" == "devkit" ]]; then
     | gzip -n > "${BUNDLE_DIR}/source/${PROJECT}-${TAG}-src.tar.gz"
 
   cp compose.dev.yaml "${BUNDLE_DIR}/compose.dev.yaml"
-  set_compose_image "${BUNDLE_DIR}/compose.dev.yaml"
+  set_compose_image "${BUNDLE_DIR}/compose.dev.yaml" "builder" "${BUILDER_IMAGE_REF}"
   cp compose.build.yaml "${BUNDLE_DIR}/compose.build.yaml"
 fi
 
@@ -119,6 +124,7 @@ fi
 jq -n \
   --arg project "$PROJECT" \
   --arg tag "$TAG" \
+  --arg arch "$ARCH" \
   --arg commit "$COMMIT" \
   --arg pipeline_url "$PIPELINE_URL" \
   --arg created_at "$CREATED_AT" \
@@ -129,6 +135,7 @@ jq -n \
   '{
     project: $project,
     tag: $tag,
+    arch: $arch,
     commit: $commit,
     pipeline_url: $pipeline_url,
     created_at: $created_at,
@@ -139,13 +146,13 @@ jq -n \
         name: $project,
         tag: $tag,
         registry: $registry,
-        file: "images/\($project)-\($tag).tar"
+        file: "images/\($project)-\($tag)-\($arch).tar"
       },
       {
         name: "\($project)-jsbsim",
         tag: $tag,
         registry: "\($registry)/jsbsim",
-        file: "images/\($project)-jsbsim-\($tag).tar"
+        file: "images/\($project)-jsbsim-\($tag)-\($arch).tar"
       }
     ],
     dependencies: $deps[0],
@@ -155,7 +162,7 @@ jq -n \
 extract_rustdoc() {
   local container_id=""
 
-  if ! container_id=$(buildah from "${BUILDER_IMAGE_REF}"); then
+  if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}"); then
     echo "ERROR: failed to create extraction container from ${BUILDER_IMAGE_REF}" >&2
     exit 1
   fi
@@ -172,6 +179,14 @@ extract_rustdoc() {
 
 echo "Extracting rustdoc..."
 extract_rustdoc
+
+# ── Extract native binaries into bundle ───────────────────────────────────────
+echo "Extracting native binaries into ${BUNDLE_DIR}/bin..."
+mkdir -p "${BUNDLE_DIR}/bin"
+CTR=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}")
+buildah run "$CTR" cat /build/target/release/${PROJECT} > "${BUNDLE_DIR}/bin/${PROJECT}"
+buildah rm "$CTR"
+chmod +x "${BUNDLE_DIR}/bin/${PROJECT}"
 
 # ── Generate SHA256SUMS ──────────────────────────────────────────────────────
 echo "Generating SHA256SUMS..."
