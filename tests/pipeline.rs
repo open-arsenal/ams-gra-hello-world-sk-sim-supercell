@@ -4,7 +4,7 @@
 //! (or in the PATH inside the build container).
 //!
 //! Run with:
-//!   cargo test --test pipeline -- --ignored
+//!   cargo test --locked --test pipeline -- --ignored
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -184,7 +184,7 @@ fn test_s01_full_pipeline() {
     assert_eq!(buf[2], 1, "PDU type byte should be 1 (EntityState)");
     // Exercise ID byte[1]
     assert_eq!(
-        buf[1], dis_config.exercise_id as u8,
+        buf[1], dis_config.exercise_id,
         "exercise_id mismatch in PDU header"
     );
 
@@ -244,7 +244,7 @@ fn test_s01_full_pipeline() {
     );
 
     // Builder-level contract and wire output should agree for the same state.
-    let expected = build_entity_state_pdu(final_state, dis_config.exercise_id as u8, 0);
+    let expected = build_entity_state_pdu(final_state, dis_config.exercise_id, 0);
     let expected_body = match expected.body {
         PduBody::EntityState(body) => body,
         other => panic!("expected EntityState body, got {:?}", other),

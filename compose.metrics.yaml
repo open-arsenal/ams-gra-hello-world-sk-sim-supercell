@@ -8,7 +8,7 @@
 
 services:
   prometheus:
-    image: quay.io/prometheus/prometheus:latest
+    image: quay.io/prometheus/prometheus:v3.13.4
     network_mode: host
     volumes:
       - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro,Z
@@ -17,7 +17,7 @@ services:
       - '--web.listen-address=127.0.0.1:9090'
 
   grafana:
-    image: docker.io/grafana/grafana:latest
+    image: docker.io/grafana/grafana:13.0.11
     network_mode: host
     environment:
       - GF_SERVER_HTTP_ADDR=127.0.0.1

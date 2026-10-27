@@ -2,7 +2,7 @@
 name = "supercell"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 description = "DIS simulator that steps fixed and JSBSim-backed entities and publishes EntityState PDUs over UDP"
 license = "Apache-2.0"
 repository = "https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/sim/supercell"

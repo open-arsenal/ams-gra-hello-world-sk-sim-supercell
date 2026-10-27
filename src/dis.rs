@@ -470,14 +470,14 @@ mod tests {
         assert_eq!(ts_0, 1, "0 seconds should be 0 units, LSB=1 -> 1");
 
         // Next hour wraps around exactly
-        let ts_hour = dis_timestamp_from_duration(Duration::from_secs(3600));
+        let ts_hour = dis_timestamp_from_duration(Duration::from_hours(1));
         assert_eq!(
             ts_hour, 1,
             "3600 seconds should wrap to 0 units, LSB=1 -> 1"
         );
 
         // Half hour
-        let ts_half = dis_timestamp_from_duration(Duration::from_secs(1800));
+        let ts_half = dis_timestamp_from_duration(Duration::from_mins(30));
         // 1800 is exactly half, so units = 2147483647 / 2 = 1073741823.5 -> 1073741824
         // Shift left + 1 = 2147483649
         assert_eq!(ts_half, (1_073_741_824 << 1) | 1);
