@@ -496,8 +496,7 @@ impl Simulation {
                             }
                         } else if state.manual_override {
                             let controls_stale = last_fg_ctrls_at
-                                .map(|t| t.elapsed().as_secs_f64() > *override_timeout_secs)
-                                .unwrap_or(true);
+                                .is_none_or(|t| t.elapsed().as_secs_f64() > *override_timeout_secs);
                             if controls_stale {
                                 state.manual_override = false;
                                 state.manual_alt_offset_m = 0.0;

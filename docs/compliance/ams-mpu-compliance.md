@@ -21,8 +21,8 @@ Supercell is evaluated as a pure software service conforming to the OMS Service 
 * **Service Contract**: Yes. Provided in `oms-service-contract.md`.
 * **Lifecycle Management**: Yes. Supercell conforms to the standard OMS service lifecycle states.
 
-### 3.3. Interface Design Descriptions (IDDs)
-* **Message Exchange Layer (MEL)**: N/A - Supercell does not have a MEL interface.
+### 3.3. Interface Description Documents (IDDs)
+* **MFA Encapsulation Layer (MEL)**: N/A - Supercell does not have a MEL interface.
 
 ### 3.4. GRA Requirements Table
 The following table assesses Supercell against the specific `GRA-MPU` requirements for an OMS Service MPU as defined in the AMS GRA v14.0 Architecture Volumes.

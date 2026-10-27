@@ -1,5 +1,6 @@
 # Build artifacts — often gigabytes, must never enter build context
 target/
+THIRD_PARTY_LICENSES.html
 
 # Version control and project management metadata
 .git/

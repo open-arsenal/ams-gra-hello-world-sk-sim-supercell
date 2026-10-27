@@ -8,11 +8,11 @@
 This document serves as the OMS Service Contract Addendum for the Supercell service, mapping Agile Mission Suite (AMS) Government Reference Architecture (GRA) requirements to the OMS implementation details as required by GRA-MPU-002.
 
 ## 2. Service Description
-Supercell provides core simulation capabilities (kinematics, physical models, entity state tracking) within the Agile Mission Suite (AMS) mission system architecture. It operates as an AMS GRA compatible service running on a compliant Mission Processing Unit (MPU).
+Supercell provides core simulation capabilities (kinematics, physical models, entity state tracking) within the Agile Mission Suite (AMS) mission system architecture. It operates as an AMS GRA compatible service running on a compliant Minimum Procurable Unit (MPU).
 
 ## 3. AMS GRA Interfaces & Openness
 * **Transport**: Supercell utilizes the Abstract Service Bus (ASB) provided by the hosting platform, accessed via the OMS Critical Abstraction Layer (CAL). This interface is **Open**.
-* **Message Exchange Layer (MEL)**: N/A - Supercell does not have a MEL interface.
+* **MFA Encapsulation Layer (MEL)**: N/A - Supercell does not have a MEL interface.
 * **DIS Interface**: Standard DIS protocol over UDP. This interface is **Open**.
 
 ## 4. OMS Addendum
@@ -35,5 +35,5 @@ As a software service, Supercell does not directly interface with hardware subsy
 * **Supply Chain Risks**: Supercell relies on standard Rust crates mapped in `Cargo.lock`. Supply chain analysis is performed via `cargo deny`.
 
 ### 5.2. Application Security Testing
-* **Static Application Security Analysis (SAST)**: Enforced via `cargo clippy`, `cargo audit`, and `cargo deny` during the CI pipeline.
+* **Static Application Security Testing (SAST)**: Enforced via `cargo clippy`, `cargo audit`, and `cargo deny` during the CI pipeline.
 * **Dynamic Application Security Testing (DAST)**: [TBD - DAST methodology to be integrated]

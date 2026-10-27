@@ -18,7 +18,9 @@ ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
-REGISTRY="${CI_REGISTRY_IMAGE:-registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/sim/supercell}"
+CI_REGISTRY="${CI_REGISTRY:-registry.gitlab.com}"
+HELLO_WORLD_SK_NAMESPACE="${HELLO_WORLD_SK_NAMESPACE:-open-arsenal/ams-gra/hello-world-sk}"
+REGISTRY="${CI_REGISTRY_IMAGE:-${CI_REGISTRY}/${HELLO_WORLD_SK_NAMESPACE}/sim/supercell}"
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 BUILDER_IMAGE_REF="${REGISTRY}/builder:${TAG}"
 
@@ -52,18 +54,61 @@ set_compose_image() {
   sed -i -E 's|^( *image: ).*/'"${image_name}"':.*$|\1'"${image_ref}"'|' "$path"
 }
 
+ensure_image() {
+  local image_ref="$1"
+  if ! buildah inspect --type image "$image_ref" >/dev/null 2>&1; then
+    echo "Pulling missing image: ${image_ref} (arch: ${ARCH})..."
+    buildah pull --arch="${ARCH}" "$image_ref"
+  fi
+}
+
+extract_licenses() {
+  if [[ -f "THIRD_PARTY_LICENSES.html" ]]; then
+    return 0
+  fi
+
+  echo "Extracting THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}..."
+  local container_id=""
+
+  ensure_image "${BUILDER_IMAGE_REF}"
+  if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}"); then
+    echo "ERROR: failed to create extraction container from ${BUILDER_IMAGE_REF}" >&2
+    exit 1
+  fi
+
+  if buildah run "$container_id" test -f /build/THIRD_PARTY_LICENSES.html 2>/dev/null; then
+    if ! buildah run "$container_id" cat /build/THIRD_PARTY_LICENSES.html > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to extract /build/THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  else
+    buildah copy "$container_id" .cargo /build/.cargo 2>/dev/null || true
+    if ! buildah run "$container_id" sh -c 'cd /build && cargo about generate --config .cargo/about.toml .cargo/about.hbs' > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to generate THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  fi
+
+  buildah rm "$container_id" >/dev/null 2>&1 || true
+}
+
 # Clean
 rm -rf "$BUNDLE_DIR" "$OUTPUT"
 mkdir -p "${BUNDLE_DIR}/images"
 
 # ── Save container images ─────────────────────────────────────────────────────
 echo "Saving runtime images..."
+ensure_image "${REGISTRY}:${TAG}"
 buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}-${ARCH}.tar:${REGISTRY}:${TAG}"
 
+ensure_image "${REGISTRY}/jsbsim:${TAG}"
 buildah push "${REGISTRY}/jsbsim:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-jsbsim-${TAG}-${ARCH}.tar:${REGISTRY}/jsbsim:${TAG}"
 
 if [[ "$VARIANT" == "devkit" ]]; then
   echo "Saving builder images..."
+  ensure_image "${BUILDER_IMAGE_REF}"
   buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}-${ARCH}.tar:${REGISTRY}/builder:${TAG}"
 fi
 
@@ -79,6 +124,8 @@ cp -r jsbsim "${BUNDLE_DIR}/jsbsim"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"
+
+extract_licenses
 
 # Required contract files
 require_file LICENSE
@@ -100,6 +147,9 @@ require_file sbom-runtime.cdx.json
 cp sbom-runtime.cdx.json "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-runtime.cdx.json"
 
 # Additional image SBOM (jsbsim)
+if [[ ! -f sbom-jsbsim.cdx.json && -f "sbom-jsbsim-${ARCH}.cdx.json" ]]; then
+  cp -f "sbom-jsbsim-${ARCH}.cdx.json" sbom-jsbsim.cdx.json
+fi
 require_file sbom-jsbsim.cdx.json
 cp sbom-jsbsim.cdx.json "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-jsbsim.cdx.json"
 
@@ -162,6 +212,7 @@ jq -n \
 extract_rustdoc() {
   local container_id=""
 
+  ensure_image "${BUILDER_IMAGE_REF}"
   if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}"); then
     echo "ERROR: failed to create extraction container from ${BUILDER_IMAGE_REF}" >&2
     exit 1
@@ -183,6 +234,7 @@ extract_rustdoc
 # ── Extract native binaries into bundle ───────────────────────────────────────
 echo "Extracting native binaries into ${BUNDLE_DIR}/bin..."
 mkdir -p "${BUNDLE_DIR}/bin"
+ensure_image "${BUILDER_IMAGE_REF}"
 CTR=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}")
 buildah run "$CTR" cat /build/target/release/${PROJECT} > "${BUNDLE_DIR}/bin/${PROJECT}"
 buildah rm "$CTR"
