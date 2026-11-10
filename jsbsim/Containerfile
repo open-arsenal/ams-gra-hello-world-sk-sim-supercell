@@ -12,6 +12,7 @@ RUN dnf install -y gcc make cmake gcc-c++ expat-devel curl && \
 
 RUN curl -fsSL https://github.com/JSBSim-Team/jsbsim/archive/refs/tags/v1.2.4.tar.gz \
         -o /tmp/jsbsim.tar.gz && \
+    echo "73642c2ee698dad426899ef1752300b59ff5b3a3c48efb5aa01d71188970b1e9  /tmp/jsbsim.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/jsbsim.tar.gz -C /tmp && \
     cd /tmp/jsbsim-1.2.4 && \
     sed -i 's/setprecision(6)/setprecision(15)/g' src/input_output/FGInputSocket.cpp && \

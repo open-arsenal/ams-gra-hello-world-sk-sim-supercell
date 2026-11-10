@@ -143,7 +143,7 @@ See [docs/architecture.md](docs/architecture.md) for component and data-flow det
 
 ## Contributing
 
-Contributions are welcome! Please see our [CONTRIBUTING.md](CONTRIBUTING.md) for the full development workflow, MR requirements, and release process.
+Contributions are welcome! Please see our [CONTRIBUTING.md](CONTRIBUTING.md) for the local verification workflow, code style guidelines, and merge request requirements.
 
 ## License
 

@@ -286,6 +286,10 @@
 
     <system name="Fuel content in volume">
         <channel name="Fuel volume">
+            <switch name="propulsion/fuel-freeze-enable">
+                <default value="1"/>
+                <output>propulsion/fuel_freeze</output>
+            </switch>
             <fcs_function name="propulsion/tank[0]/contents-volume-gal">
                 <function>
                     <quotient>
