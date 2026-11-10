@@ -36,6 +36,7 @@ CMD_LICENSES       := cargo about generate --config .cargo/about.toml .cargo/abo
 CI_SERVER_FQDN           ?= gitlab.com
 HELLO_WORLD_SK_NAMESPACE ?= open-arsenal/ams-gra/hello-world-sk
 SLEET_REPO               ?= https://$(CI_SERVER_FQDN)/$(HELLO_WORLD_SK_NAMESPACE)/infra/sleet.git
+SLEET_VERSION            ?= v2026.10.02
 
 .PHONY: ensure-sleet
 ensure-sleet:
@@ -50,8 +51,8 @@ ensure-sleet:
 			mkdir -p sleet; \
 			cp -r /build/sleet/* sleet/; \
 		else \
-			echo "Fetching sleet from $(SLEET_REPO)..."; \
-			git clone --depth 1 $(SLEET_REPO) sleet; \
+			echo "Fetching sleet ($(SLEET_VERSION)) from $(SLEET_REPO)..."; \
+			git clone --depth 1 --branch "$(SLEET_VERSION)" "$(SLEET_REPO)" sleet; \
 		fi; \
 	fi
 

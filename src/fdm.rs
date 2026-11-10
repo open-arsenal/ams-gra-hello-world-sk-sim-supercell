@@ -21,6 +21,18 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longer timeout for iterate commands during engine spool (many frames).
 const ITERATE_TIMEOUT: Duration = Duration::from_secs(30);
 const SIMULATION_HZ: u32 = 400;
+const DEFAULT_FUEL_TANK_CONTENTS_LBS: f64 = 130.0;
+const FUEL_RESERVE_PROPS: &[(&str, f64)] = &[
+    ("propulsion/fuel_freeze", 1.0),
+    (
+        "propulsion/tank[0]/contents-lbs",
+        DEFAULT_FUEL_TANK_CONTENTS_LBS,
+    ),
+    (
+        "propulsion/tank[1]/contents-lbs",
+        DEFAULT_FUEL_TANK_CONTENTS_LBS,
+    ),
+];
 
 #[cfg(not(test))]
 const STEP_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -471,6 +483,7 @@ impl JsbsimHandle {
                 debug!(property = name, error = %e, "startup property ignored");
             }
         }
+        self.maintain_fuel_reserves();
 
         // Spool the engine
         self.conn
@@ -495,6 +508,17 @@ impl JsbsimHandle {
             "startup: engine started and trim applied"
         );
         Ok(())
+    }
+
+    /// Freeze fuel consumption and initialize full tank reserves on startup so
+    /// long-running soak scenarios do not exhaust fuel tanks after 8.25 hours
+    /// without adding per-step socket commands.
+    fn maintain_fuel_reserves(&mut self) {
+        for &(name, value) in FUEL_RESERVE_PROPS {
+            if let Err(e) = self.conn.set(name, value) {
+                debug!(property = name, error = %e, "fuel reserve property ignored");
+            }
+        }
     }
 }
 
@@ -694,6 +718,13 @@ mod tests {
     }
 
     fn spawn_fake_jsbsim_server(behavior: ServerBehavior) -> (String, Arc<AtomicUsize>) {
+        let (addr, iterate_calls, _set_commands) = spawn_fake_jsbsim_server_with_sets(behavior);
+        (addr, iterate_calls)
+    }
+
+    fn spawn_fake_jsbsim_server_with_sets(
+        behavior: ServerBehavior,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake jsbsim listener");
         let addr = listener
             .local_addr()
@@ -701,6 +732,8 @@ mod tests {
             .to_string();
         let iterate_calls = Arc::new(AtomicUsize::new(0));
         let iterate_calls_thread = Arc::clone(&iterate_calls);
+        let set_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let set_commands_thread = Arc::clone(&set_commands);
         // Shared mock simulation time
         let sim_time = Arc::new(AtomicUsize::new(12_000)); // 12.000 seconds in ms
         let sim_time_thread = Arc::clone(&sim_time);
@@ -771,6 +804,9 @@ mod tests {
                         }
                     }
                 } else if cmd.starts_with("set ") {
+                    if let Ok(mut recorded) = set_commands_thread.lock() {
+                        recorded.push(cmd.to_string());
+                    }
                     "ok set successful\n".to_string()
                 } else {
                     "unknown command\n".to_string()
@@ -785,7 +821,7 @@ mod tests {
             }
         });
 
-        (addr, iterate_calls)
+        (addr, iterate_calls, set_commands)
     }
 
     fn test_policy(startup_max_attempts: usize) -> StartupPolicy {
@@ -958,5 +994,37 @@ mod tests {
             msg.contains("timeout waiting for JSBSim"),
             "expected timeout error, got: {msg}"
         );
+    }
+
+    #[test]
+    fn startup_freezes_fuel_consumption_without_per_step_commands() {
+        let (address, _iterate_calls, set_commands) =
+            spawn_fake_jsbsim_server_with_sets(ServerBehavior::Normal);
+        let config = remote_flying_config(address);
+        let running = AtomicBool::new(true);
+
+        let mut handle = JsbsimHandle::new_with_policy(&config, &running, &test_policy(1))
+            .expect("startup should succeed");
+
+        handle.step(0.1).expect("first step should succeed");
+        handle.step(0.1).expect("second step should succeed");
+
+        let commands = set_commands
+            .lock()
+            .expect("set_commands lock should not poison");
+        for expected in [
+            "set propulsion/fuel_freeze 1",
+            "set propulsion/tank[0]/contents-lbs 130",
+            "set propulsion/tank[1]/contents-lbs 130",
+        ] {
+            let count = commands
+                .iter()
+                .filter(|cmd| cmd.as_str() == expected)
+                .count();
+            assert_eq!(
+                count, 1,
+                "expected '{expected}' once during startup without per-step repeats (count={count}), got {commands:?}"
+            );
+        }
     }
 }

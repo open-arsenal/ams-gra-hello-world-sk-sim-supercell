@@ -147,7 +147,7 @@ altitude_m    = 1219.2
 
 # ── FIXED SITES ──────────────────────────────────────────────────────────────
 [[entities.static]]
-name = "WOBR-953"
+name = "FM-95.3"
 entity_id = 953
 site_id = 1
 application_id = 1
