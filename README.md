@@ -83,7 +83,7 @@ make gate-fast   # Fast iteration loop (check-fast + test-fast)
 make gate        # Full validation gate (check + test + audit)
 make build       # Compile workspace in debug profile
 ```
-*Note: Sleet dependencies in `sleet/` are automatically resolved from your local workspace (`../../infra/sleet`) or fetched if missing.*
+*Note: Container builds fetch `SLEET_REPO` at `SLEET_REF` directly inside `Containerfile`; native host targets copy from `/build/sleet` or clone `SLEET_REPO` at `SLEET_VERSION` via `make ensure-sleet`.*
 
 ### 2. Containerized Development (`CONTAINER=1`)
 Wrap execution in a development container via Podman without installing local Rust tooling:

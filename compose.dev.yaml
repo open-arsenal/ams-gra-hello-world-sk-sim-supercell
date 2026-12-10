@@ -45,6 +45,7 @@ services:
     command: cargo run -- --config /config/default.toml
     environment:
       RUST_LOG: ${SUPERCELL_LOG_LEVEL:-}
+      SUPERCELL_ADMIN_ADDRESS: ${SUPERCELL_ADMIN_ADDRESS:-0.0.0.0}
 
 
 

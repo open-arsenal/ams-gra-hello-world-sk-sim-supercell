@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use supercell::config::DEFAULT_NAMESPACE_UUID;
 use supercell::entity::EntityState;
 use supercell::owp::{OwpPublisherConfig, OwpPublisherHandle};
 use tokio::net::TcpListener;
@@ -20,10 +21,15 @@ fn dummy_uuid() -> Uuid {
     Uuid::parse_str("00000000-0000-1000-8000-000000000001").unwrap()
 }
 
+fn default_service_uuid() -> Uuid {
+    Uuid::new_v5(&DEFAULT_NAMESPACE_UUID, b"supercell")
+}
+
 fn short_backoff_config(ws_url: String) -> OwpPublisherConfig {
     OwpPublisherConfig::new(
         ws_url,
         "supercell",
+        default_service_uuid(),
         dummy_uuid(),
         dummy_uuid(),
         dummy_uuid(),
@@ -32,6 +38,7 @@ fn short_backoff_config(ws_url: String) -> OwpPublisherConfig {
         10.0,
         2.0,
     )
+    .with_mission_name("mission")
     .with_retry_backoff(Duration::from_millis(10), Duration::from_millis(20))
 }
 
@@ -261,6 +268,7 @@ fn owp_publish_rate_limiting() {
 
     let mut pos_count = 0;
     let mut sys_count = 0;
+    let mut svc_count = 0;
     let mut route_count = 0;
 
     // Read all available messages
@@ -269,6 +277,37 @@ fn owp_publish_rate_limiting() {
             pos_count += 1;
         } else if msg.starts_with("PUB mission.system-status") {
             sys_count += 1;
+        } else if let Some(json_payload) = msg.strip_prefix("PUB mission.service-status ") {
+            let value: serde_json::Value =
+                serde_json::from_str(json_payload).expect("ServiceStatus payload should be JSON");
+            let parsed: sleet_types::uci::v2_5::ServiceStatusMt = serde_json::from_value(
+                value
+                    .get("ServiceStatus")
+                    .expect("ServiceStatus root key should be present")
+                    .clone(),
+            )
+            .expect("ServiceStatus payload should deserialize into ServiceStatusMt");
+            assert_eq!(
+                parsed.message_data.service_id.uuid,
+                "c987eedc-057b-5625-92a3-47b392610fa6"
+            );
+            assert_eq!(
+                parsed.message_data.service_id.descriptive_label.as_deref(),
+                Some("supercell")
+            );
+            assert_eq!(
+                parsed.message_data.service_state,
+                sleet_types::uci::v2_5::ServiceStateEnum::Degraded
+            );
+            assert_eq!(
+                parsed
+                    .message_header
+                    .mission_id
+                    .as_ref()
+                    .and_then(|id| id.descriptive_label.as_deref()),
+                Some("mission")
+            );
+            svc_count += 1;
         } else if msg.starts_with("PUB mission.route-plan") {
             route_count += 1;
         }
@@ -283,6 +322,11 @@ fn owp_publish_rate_limiting() {
         (0..=3).contains(&sys_count),
         "system status updates not rate limited correctly: {} messages",
         sys_count
+    );
+    assert_eq!(
+        svc_count, 1,
+        "service status should publish once on its independent 5s interval during the 600ms test window: {} messages",
+        svc_count
     );
     assert_eq!(
         route_count, 0,

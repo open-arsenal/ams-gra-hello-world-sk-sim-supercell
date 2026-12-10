@@ -39,6 +39,11 @@ const STEP_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const STEP_SYNC_TIMEOUT: Duration = Duration::from_millis(50);
 
+#[cfg(not(test))]
+const STARTUP_SYNC_TIMEOUT: Duration = ITERATE_TIMEOUT;
+#[cfg(test)]
+const STARTUP_SYNC_TIMEOUT: Duration = Duration::from_millis(100);
+
 #[derive(Clone, Copy, Debug)]
 struct StartupPolicy {
     startup_max_attempts: usize,
@@ -75,6 +80,14 @@ pub trait FdmHandle {
 
     /// Set a named simulator property to `value`.
     fn set_property(&mut self, name: &str, value: f64) -> Result<()>;
+
+    /// Set multiple simulator properties in slice order.
+    fn set_properties(&mut self, properties: &[(&str, f64)]) -> Result<()> {
+        for &(name, value) in properties {
+            self.set_property(name, value)?;
+        }
+        Ok(())
+    }
 
     /// Read a named simulator property.
     fn get_property(&mut self, name: &str) -> Result<f64>;
@@ -290,6 +303,36 @@ impl JsbsimConnection {
         Ok(())
     }
 
+    /// Pipeline multiple `set` commands in order and verify every `"set successful"` reply.
+    /// On error, unread replies may remain in flight, so the connection must not be reused.
+    fn set_batch(&mut self, properties: &[(&str, f64)]) -> Result<()> {
+        use std::fmt::Write as _;
+
+        if properties.is_empty() {
+            return Ok(());
+        }
+        let mut wire = String::with_capacity(properties.len() * 48);
+        for &(name, value) in properties {
+            writeln!(&mut wire, "set {name} {value}")?;
+        }
+        self.writer
+            .write_all(wire.as_bytes())
+            .context("write JSBSim control batch")?;
+        for &(name, _) in properties {
+            let reply = self
+                .read_response()
+                .with_context(|| format!("awaiting set '{name}'"))?;
+            let mut ack = reply.trim();
+            while let Some(body) = ack.strip_prefix("JSBSim>") {
+                ack = body.trim_start();
+            }
+            if ack != "set successful" {
+                return Err(anyhow!("set '{name}' failed: {reply}"));
+            }
+        }
+        Ok(())
+    }
+
     /// `iterate <n>` → verify "Iterations performed".
     fn iterate(&mut self, frames: i32) -> Result<()> {
         let resp = self.command(&format!("iterate {frames}\n"))?;
@@ -300,15 +343,33 @@ impl JsbsimConnection {
     }
 
     /// Like `iterate`, but temporarily raises the read timeout to
-    /// `ITERATE_TIMEOUT` for long-running spool/trim commands.
+    /// `ITERATE_TIMEOUT` for long-running spool/trim commands and waits until
+    /// `simulation/sim-time-sec` reflects the requested frames.
     fn iterate_slow(&mut self, frames: i32) -> Result<()> {
+        let before = self.get_f64("simulation/sim-time-sec")?;
         self.reader
             .get_ref()
             .set_read_timeout(Some(ITERATE_TIMEOUT))
             .context("set iterate timeout")?;
         let result = self.iterate(frames);
         let _ = self.reader.get_ref().set_read_timeout(Some(TCP_TIMEOUT));
-        result
+        result?;
+
+        let target = before + f64::from(frames) / f64::from(SIMULATION_HZ);
+        let deadline = Instant::now() + STARTUP_SYNC_TIMEOUT;
+        loop {
+            let actual = self.get_f64("simulation/sim-time-sec")?;
+            if actual >= target - 0.0001 {
+                debug!(frames, before, actual, "startup iterate sync complete");
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(anyhow!(
+                    "timeout waiting for JSBSim startup iterate({frames}) (target={target}, current={actual})"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -690,6 +751,12 @@ impl FdmHandle for JsbsimHandle {
             .with_context(|| format!("entity {} set '{name}'", self.entity_id))
     }
 
+    fn set_properties(&mut self, properties: &[(&str, f64)]) -> Result<()> {
+        self.conn
+            .set_batch(properties)
+            .with_context(|| format!("entity {} control batch", self.entity_id))
+    }
+
     fn get_property(&mut self, name: &str) -> Result<f64> {
         self.conn
             .get_f64(name)
@@ -713,8 +780,12 @@ mod tests {
         Normal,
         /// First iterate fails, rest succeed.
         SpoolFailsOnce,
-        /// Simulate a stall where sim time never advances.
+        /// Complete the two startup barriers; stall the first runtime step.
         StalledSimTime,
+        /// Startup iterate replies immediately, but sim time never advances.
+        StalledStartupSimTime,
+        /// Startup iterate replies immediately, then sim time advances after 2 polls.
+        DelayedStartupSimTime,
     }
 
     fn spawn_fake_jsbsim_server(behavior: ServerBehavior) -> (String, Arc<AtomicUsize>) {
@@ -754,6 +825,8 @@ mod tests {
             };
             let mut reader = BufReader::new(reader_stream);
             let mut line = String::new();
+            let mut pending_advance_ms: usize = 0;
+            let mut pending_polls_remaining: usize = 0;
 
             loop {
                 line.clear();
@@ -771,6 +844,14 @@ mod tests {
                 let response = if let Some(property) = cmd.strip_prefix("get ") {
                     match property {
                         "simulation/sim-time-sec" => {
+                            if pending_advance_ms > 0 {
+                                if pending_polls_remaining > 0 {
+                                    pending_polls_remaining -= 1;
+                                } else {
+                                    sim_time_thread.fetch_add(pending_advance_ms, Ordering::SeqCst);
+                                    pending_advance_ms = 0;
+                                }
+                            }
                             let ms = sim_time_thread.load(Ordering::SeqCst);
                             #[allow(clippy::cast_precision_loss)]
                             let sec = ms as f64 / 1000.0;
@@ -791,8 +872,16 @@ mod tests {
                         ServerBehavior::SpoolFailsOnce if call == 0 => {
                             "iterate failed\n".to_string()
                         }
-                        ServerBehavior::StalledSimTime => {
-                            // Do not advance sim_time_thread
+                        ServerBehavior::StalledSimTime if call >= 2 => {
+                            // Complete the two startup barriers; stall the first runtime step.
+                            format!("{frames} Iterations performed\n")
+                        }
+                        ServerBehavior::StalledStartupSimTime => {
+                            format!("{frames} Iterations performed\n")
+                        }
+                        ServerBehavior::DelayedStartupSimTime if call < 2 => {
+                            pending_advance_ms = (frames * 5) / 2;
+                            pending_polls_remaining = 2;
                             format!("{frames} Iterations performed\n")
                         }
                         _ => {
@@ -805,7 +894,10 @@ mod tests {
                     }
                 } else if cmd.starts_with("set ") {
                     if let Ok(mut recorded) = set_commands_thread.lock() {
-                        recorded.push(cmd.to_string());
+                        recorded.push(format!(
+                            "{cmd} @sim_ms={}",
+                            sim_time_thread.load(Ordering::SeqCst)
+                        ));
                     }
                     "ok set successful\n".to_string()
                 } else {
@@ -848,6 +940,115 @@ mod tests {
             jsbsim: JsbsimConnectionMode::Remote { address },
             flight_plan: None,
         }
+    }
+
+    // Withhold replies until all three `set` lines arrive so `set_batch` must pipeline writes.
+    fn exercise_control_batch(response: &'static [u8], expect_ok: bool) {
+        use std::net::Shutdown;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind batch test listener");
+        let addr = listener.local_addr().expect("batch listener local addr");
+        let peer = std::thread::spawn(move || {
+            let (mut wire, _) = listener.accept().expect("accept batch client");
+            wire.set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set peer read timeout");
+            let mut reader = BufReader::new(wire.try_clone().expect("clone peer socket"));
+            for expected in ["set a 1\n", "set b 2\n", "set c 3\n"] {
+                let mut s = String::new();
+                reader.read_line(&mut s).expect("read batched set command");
+                assert_eq!(s, expected);
+            }
+            wire.write_all(response).expect("write batch response");
+            if expect_ok {
+                let mut after = String::new();
+                reader.read_line(&mut after).expect("read post-batch line");
+                assert_eq!(after, "iterate 80\n");
+                wire.write_all(b"Iterations performed\r\n")
+                    .expect("write iterate ack");
+            } else {
+                wire.shutdown(Shutdown::Write)
+                    .expect("shutdown peer write half");
+            }
+        });
+        let wire = TcpStream::connect(addr).expect("connect batch client");
+        wire.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set client read timeout");
+        let mut conn = JsbsimConnection {
+            reader: BufReader::new(wire.try_clone().expect("clone client socket")),
+            writer: wire,
+            line_buf: String::new(),
+        };
+        let result = conn.set_batch(&[("a", 1.0), ("b", 2.0), ("c", 3.0)]);
+        assert_eq!(result.is_ok(), expect_ok);
+        if result.is_ok() {
+            conn.set_batch(&[]).expect("empty batch must be a no-op");
+            conn.iterate(80).expect("iterate after valid batch");
+        }
+        drop(conn);
+        peer.join().expect("peer thread panicked");
+    }
+
+    #[test]
+    fn set_batch_enforces_order_complete_acks_and_empty_noop() {
+        exercise_control_batch(
+            b"set successful\r\nJSBSim> set successful\r\nJSBSim> set successful\r\nJSBSim> ",
+            true,
+        );
+        exercise_control_batch(
+            b"set successful\r\nJSBSim> Unknown property\r\nJSBSim> set successful\r\n",
+            false,
+        );
+        exercise_control_batch(b"set successful\r\nset successful\r\n", false);
+    }
+
+    #[test]
+    fn startup_waits_for_spool_sim_time_before_applying_trim() {
+        let (address, iterate_calls, set_commands) =
+            spawn_fake_jsbsim_server_with_sets(ServerBehavior::DelayedStartupSimTime);
+        let config = remote_flying_config(address);
+        let running = AtomicBool::new(true);
+
+        let mut handle = JsbsimHandle::new_with_policy(&config, &running, &test_policy(1))
+            .expect("startup with delayed sim-time advance should succeed");
+
+        assert_eq!(iterate_calls.load(Ordering::SeqCst), 2);
+        let sim_time_after_startup = handle
+            .get_property("simulation/sim-time-sec")
+            .expect("read post-startup sim-time");
+        // Initial 12.0s + 200 frames (0.5s) + 100 frames (0.25s) = 12.75s
+        assert!(
+            (sim_time_after_startup - 12.75).abs() < 1e-6,
+            "expected sim-time 12.75s after startup barriers, got {sim_time_after_startup}"
+        );
+
+        let commands = set_commands
+            .lock()
+            .expect("set_commands lock should not poison");
+        let trim_cmd = commands
+            .iter()
+            .find(|cmd| cmd.starts_with("set fcs/pitch-trim-cmd-norm 0.19"))
+            .expect("trim property must be sent during startup");
+        assert_eq!(
+            trim_cmd, "set fcs/pitch-trim-cmd-norm 0.19 @sim_ms=12500",
+            "trim must be applied only after spool barrier reaches 12.5s"
+        );
+    }
+
+    #[test]
+    fn startup_fails_when_spool_sim_time_stalls() {
+        let (address, _iterate_calls) =
+            spawn_fake_jsbsim_server(ServerBehavior::StalledStartupSimTime);
+        let config = remote_flying_config(address);
+        let running = AtomicBool::new(true);
+
+        let Err(err) = JsbsimHandle::new_with_policy(&config, &running, &test_policy(1)) else {
+            panic!("stalled startup iterate must fail");
+        };
+        let chain = format!("{err:#}");
+        assert!(
+            chain.contains("timeout waiting for JSBSim startup iterate(200)"),
+            "expected startup iterate timeout error, got: {chain}"
+        );
     }
 
     #[test]
@@ -1019,7 +1220,7 @@ mod tests {
         ] {
             let count = commands
                 .iter()
-                .filter(|cmd| cmd.as_str() == expected)
+                .filter(|cmd| cmd.split(" @sim_ms=").next() == Some(expected))
                 .count();
             assert_eq!(
                 count, 1,

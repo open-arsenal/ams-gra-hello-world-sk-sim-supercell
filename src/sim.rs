@@ -89,6 +89,30 @@ fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Advance the monotonic tick schedule by one `tick_duration`.
+///
+/// Returns `(next_deadline, sleep_duration, rebased)`:
+/// - If `now` is before the new deadline, sleeps for the exact remainder.
+/// - If `now` is past the deadline by at most `tick_duration`, skips sleeping
+///   and keeps the schedule so the next tick catches up without skipping steps.
+/// - If `now` is past the deadline by more than `tick_duration`, rebases the
+///   deadline to `now` to bound catch-up bursts after an extended pause.
+fn pace_tick_deadline(
+    previous_deadline: Instant,
+    now: Instant,
+    tick_duration: Duration,
+) -> (Instant, Option<Duration>, bool) {
+    let next_deadline = previous_deadline + tick_duration;
+    if let Some(remaining) = next_deadline.checked_duration_since(now) {
+        let sleep = (!remaining.is_zero()).then_some(remaining);
+        (next_deadline, sleep, false)
+    } else if now.duration_since(next_deadline) > tick_duration {
+        (now, None, true)
+    } else {
+        (next_deadline, None, false)
+    }
+}
+
 fn extrapolate_fg_state(state: &EntityState, dt: f64) -> EntityState {
     let mut interp = state.clone();
 
@@ -411,6 +435,7 @@ impl Simulation {
             }
         }
 
+        let mut next_tick_deadline = Instant::now();
         let mut tick: u64 = 0;
         let mut last_heartbeat_write: Option<Instant> = None;
 
@@ -616,38 +641,46 @@ impl Simulation {
                             let wp = &waypoints[*active_wp];
 
                             // Altitude hold from waypoint
-                            let target_agl_ft = (wp.altitude_m - state.terrain_elevation_m) * M_TO_FT;
-                            if !set_control_property("ap/altitude_hold", 1.0) {
-                                return;
-                            }
-                            if !set_control_property("ap/altitude_setpoint", target_agl_ft) {
-                                return;
-                            }
+                            let target_agl_ft =
+                                (wp.altitude_m - state.terrain_elevation_m) * M_TO_FT;
+                            let mut controls = Vec::with_capacity(5);
+                            controls.push(("ap/altitude_hold", 1.0));
+                            controls.push(("ap/altitude_setpoint", target_agl_ft));
 
                             // Heading hold toward waypoint
                             let desired_hdg = bearing_deg(
-                                state.latitude_deg, state.longitude_deg,
-                                wp.latitude_deg, wp.longitude_deg,
+                                state.latitude_deg,
+                                state.longitude_deg,
+                                wp.latitude_deg,
+                                wp.longitude_deg,
                             );
                             let need_update = match *last_hdg_setpoint {
                                 Some(prev) => {
                                     let mut diff: f64 = (desired_hdg - prev).abs();
-                                    if diff > 180.0 { diff = 360.0 - diff; }
+                                    if diff > 180.0 {
+                                        diff = 360.0 - diff;
+                                    }
                                     diff > 2.0
                                 }
                                 None => true,
                             };
                             if need_update {
-                                if !set_control_property("ap/heading_setpoint", desired_hdg) {
-                                    return;
-                                }
+                                controls.push(("ap/heading_setpoint", desired_hdg));
+                            }
+                            controls.push(("ap/heading_hold", 1.0));
+                            controls.push(("ap/attitude_hold", 1.0));
+                            if let Err(e) = handle.set_properties(&controls) {
+                                error!(
+                                    entity_id,
+                                    tick,
+                                    error = %format!("{e:#}"),
+                                    "entity.dead — JSBSim control batch failure"
+                                );
+                                *status = EntityStatus::Dead;
+                                return;
+                            }
+                            if need_update {
                                 *last_hdg_setpoint = Some(desired_hdg);
-                            }
-                            if !set_control_property("ap/heading_hold", 1.0) {
-                                return;
-                            }
-                            if !set_control_property("ap/attitude_hold", 1.0) {
-                                return;
                             }
                         }
                     } else if tick.is_multiple_of(20) {
@@ -831,8 +864,15 @@ impl Simulation {
                     actual_ms = elapsed.as_secs_f64() * 1000.0,
                     "sim.tick overrun"
                 );
-            } else if let Some(remaining) = tick_duration.checked_sub(elapsed) {
+            }
+
+            let (updated_deadline, sleep_for, rebased) =
+                pace_tick_deadline(next_tick_deadline, Instant::now(), tick_duration);
+            next_tick_deadline = updated_deadline;
+            if let Some(remaining) = sleep_for {
                 std::thread::sleep(remaining);
+            } else if rebased {
+                info!(tick, "sim.pacing rebased after prolonged lateness");
             }
         }
 
@@ -980,5 +1020,59 @@ mod tests {
         // Same for poles
         let distance_poles = haversine_distance_m(90.0, 0.0, -90.0, 0.0);
         assert!(!distance_poles.is_nan(), "distance_poles should not be NaN");
+    }
+
+    #[test]
+    fn pace_tick_deadline_handles_jitter_overrun_and_rebase() {
+        let tick = Duration::from_millis(200);
+        let t0 = Instant::now();
+
+        // Normal work + late wake-up absorbs jitter without drift.
+        let (d1, s1, r1) = pace_tick_deadline(t0, t0 + Duration::from_millis(130), tick);
+        assert_eq!(
+            (d1, s1, r1),
+            (
+                t0 + Duration::from_millis(200),
+                Some(Duration::from_millis(70)),
+                false
+            )
+        );
+        let (d2, s2, r2) = pace_tick_deadline(d1, t0 + Duration::from_millis(338), tick);
+        assert_eq!(
+            (d2, s2, r2),
+            (
+                t0 + Duration::from_millis(400),
+                Some(Duration::from_millis(62)),
+                false
+            )
+        );
+
+        // Short overrun (<= 1 tick): skip sleep, preserve phase so next tick catches up.
+        let (o1, os1, or1) = pace_tick_deadline(t0, t0 + Duration::from_millis(240), tick);
+        assert_eq!(
+            (o1, os1, or1),
+            (t0 + Duration::from_millis(200), None, false)
+        );
+        let (o2, os2, or2) = pace_tick_deadline(o1, t0 + Duration::from_millis(370), tick);
+        assert_eq!(
+            (o2, os2, or2),
+            (
+                t0 + Duration::from_millis(400),
+                Some(Duration::from_millis(30)),
+                false
+            )
+        );
+
+        // Prolonged lateness (> 1 tick): rebase deadline to now, then resume steady cadence.
+        let late = t0 + Duration::from_millis(550);
+        assert_eq!(pace_tick_deadline(t0, late, tick), (late, None, true));
+        assert_eq!(
+            pace_tick_deadline(late, late + Duration::from_millis(120), tick),
+            (
+                late + Duration::from_millis(200),
+                Some(Duration::from_millis(80)),
+                false
+            )
+        );
     }
 }

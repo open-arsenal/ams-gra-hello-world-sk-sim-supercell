@@ -6,8 +6,11 @@ use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberI
 /// Returns a guard that keeps the thread-local subscriber active until dropped.
 #[must_use = "The bootstrap guard must be held until final initialization"]
 pub fn bootstrap() -> tracing::subscriber::DefaultGuard {
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("supercell=info"));
+    let env_filter = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| EnvFilter::try_new(s).ok())
+        .unwrap_or_else(|| EnvFilter::new("supercell=info"));
 
     tracing::subscriber::set_default(
         tracing_subscriber::registry()
@@ -19,7 +22,11 @@ pub fn bootstrap() -> tracing::subscriber::DefaultGuard {
 /// Resolve the `EnvFilter` based on precedence rules:
 /// `RUST_LOG` environment variable > CLI flag > config file > default.
 pub fn resolve_filter(env_val: Option<&str>, cli: Option<&str>, config: Option<&str>) -> EnvFilter {
-    let candidate = env_val.or(cli).or(config).unwrap_or("supercell=info");
+    let candidate = env_val
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| cli.filter(|s| !s.trim().is_empty()))
+        .or_else(|| config.filter(|s| !s.trim().is_empty()))
+        .unwrap_or("supercell=info");
     EnvFilter::try_new(candidate).unwrap_or_else(|_| EnvFilter::new("supercell=info"))
 }
 
@@ -35,19 +42,26 @@ pub fn init_tracing(log_format: &str, log_level: Option<&str>, otlp_endpoint: Op
 
     #[cfg(feature = "otlp")]
     if let Some(endpoint) = otlp_endpoint {
+        use opentelemetry::trace::TracerProvider as _;
         use opentelemetry_otlp::WithExportConfig;
+        use opentelemetry_sdk::Resource;
 
-        let tracer = opentelemetry_otlp::new_pipeline()
-            .tracing()
-            .with_exporter(
-                opentelemetry_otlp::new_exporter()
-                    .tonic()
-                    .with_endpoint(endpoint),
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint(endpoint.to_owned())
+            .build()
+            .expect("failed to build OTLP span exporter");
+
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+            .with_batch_exporter(exporter)
+            .with_resource(
+                Resource::builder_empty()
+                    .with_attributes([opentelemetry::KeyValue::new("service.name", "supercell")])
+                    .build(),
             )
-            .install_batch(opentelemetry_sdk::runtime::Tokio)
-            .expect("failed to install OTLP tracer");
+            .build();
 
-        let otlp_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+        let tracer = provider.tracer("supercell");
 
         if is_json {
             tracing_subscriber::registry()
@@ -58,13 +72,13 @@ pub fn init_tracing(log_format: &str, log_level: Option<&str>, otlp_endpoint: Op
                         .with_target(true)
                         .with_current_span(true),
                 )
-                .with(otlp_layer)
+                .with(tracing_opentelemetry::layer().with_tracer(tracer))
                 .init();
         } else {
             tracing_subscriber::registry()
                 .with(env_filter)
                 .with(fmt::layer().with_target(true))
-                .with(otlp_layer)
+                .with(tracing_opentelemetry::layer().with_tracer(tracer))
                 .init();
         }
         return;
@@ -138,6 +152,19 @@ pub fn init_metrics() -> Option<PrometheusHandle> {
         "Duration of the simulation tick"
     );
 
+    let upkeep_handle = handle.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name("metrics-upkeep".to_string())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                upkeep_handle.run_upkeep();
+            }
+        })
+    {
+        tracing::warn!("failed to spawn metrics-upkeep thread: {e}");
+    }
+
     Some(handle)
 }
 
@@ -162,5 +189,35 @@ mod tests {
         // Default
         let filter = resolve_filter(None, None, None);
         assert_eq!(filter.to_string(), "supercell=info");
+    }
+
+    #[test]
+    fn test_resolve_filter_ignores_empty_and_whitespace() {
+        let filter = resolve_filter(Some(""), None, Some("cfg=warn"));
+        assert_eq!(filter.to_string(), "cfg=warn");
+
+        let filter = resolve_filter(Some("  \t "), None, Some("cfg=warn"));
+        assert_eq!(filter.to_string(), "cfg=warn");
+
+        let filter = resolve_filter(Some(""), None, None);
+        assert_eq!(filter.to_string(), "supercell=info");
+
+        let filter = resolve_filter(Some("   "), Some(""), Some(" "));
+        assert_eq!(filter.to_string(), "supercell=info");
+    }
+
+    #[test]
+    fn test_prometheus_upkeep_drains_histogram_samples() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!("supercell_tick_duration_seconds").record(0.01);
+            metrics::histogram!("supercell_tick_duration_seconds").record(0.02);
+        });
+
+        handle.run_upkeep();
+        let rendered = handle.render();
+        assert!(rendered.contains("supercell_tick_duration_seconds_count 2"));
     }
 }

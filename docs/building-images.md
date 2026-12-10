@@ -6,10 +6,10 @@ If you do not have access to the remote registry (`registry.gitlab.com`) or pref
 
 `supercell` relies on the `sleet` crates. You must clone the `sleet` repository into the `supercell` directory so the Rust compiler can find the local paths specified in `Cargo.toml`.
 
-From the `sim/supercell` directory, run `make ensure-sleet` (which copies `../../infra/sleet` when present or clones `SLEET_REPO` at `SLEET_VERSION`), or clone directly:
+Container builds (`podman build -f Containerfile .`) are standalone and fetch `SLEET_REPO` at `SLEET_REF` inside the `Containerfile`. For native host builds from the `sim/supercell` directory, run `make ensure-sleet` (which clones `SLEET_REPO` at `SLEET_VERSION`), or clone directly:
 
 ```bash
-git clone --depth 1 --branch v2026.10.02 https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/infra/sleet.git sleet
+git clone --depth 1 --branch v2026.11.01 https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/infra/sleet.git sleet
 ```
 
 *(Note: Ensure you add `sleet/` to your local `.git/info/exclude` if you plan to make local commits to `supercell`, as nested git repositories can cause tracking issues).*
@@ -19,7 +19,7 @@ git clone --depth 1 --branch v2026.10.02 https://gitlab.com/open-arsenal/ams-gra
 Run the following command from the root of the project to build all required images:
 
 ```bash
-podman-compose build
+podman-compose -f compose.yaml -f compose.build.yaml build
 ```
 
 ## 3. Start the Environment

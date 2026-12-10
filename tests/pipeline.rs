@@ -191,13 +191,10 @@ fn test_s01_full_pipeline() {
     let parsed = dis_rs::parse(&buf[..len]).expect("received DIS PDU should parse");
     assert_eq!(parsed.len(), 1, "expected one received PDU");
 
-    assert_eq!(
-        parsed[0].header.time_stamp & 1,
-        1,
-        "timestamp must be absolute (LSB=1)"
-    );
+    let raw_timestamp = parsed[0].header.timestamp.to_u32();
+    assert_eq!(raw_timestamp & 1, 1, "timestamp must be absolute (LSB=1)");
     assert!(
-        parsed[0].header.time_stamp > 1,
+        raw_timestamp > 1,
         "timestamp must be populated with a non-zero value"
     );
 

@@ -22,7 +22,7 @@ For containerized execution (`CONTAINER=1`) and continuous integration, `make bu
 
 SuperCell uses the Unified Makefile Contract (`CONTAINER ?= 0` in [`Makefile`](Makefile)). By default, Make targets run directly on the host. When `CONTAINER=1` is set, Make runs commands inside the `supercell-dev:latest` Podman container with the repository mounted at `/workspace`.
 
-Before building, checking, formatting, or testing, `ensure-sleet` checks whether `sleet/sleet-client` exists. If it is absent, `ensure-sleet` populates `sleet/` (`sleet-client`, `sleet-types`, `sleet`, `Cargo.toml`, and `Cargo.lock`) from `../../infra/sleet`, `/build/sleet`, or `SLEET_REPO` at `SLEET_VERSION`.
+Before building, checking, formatting, or testing, `ensure-sleet` checks whether `sleet/sleet-client` exists. If it is absent, `ensure-sleet` populates `sleet/` from `/build/sleet` (inside the builder container) or clones `SLEET_REPO` at `SLEET_VERSION`. Container builds (`podman build -f Containerfile .`) fetch `SLEET_REPO` at `SLEET_REF` directly inside the `Containerfile` without host pre-staging.
 
 ```bash
 # Run the full verification gate (check, test, and audit) before opening a Merge Request (MR)

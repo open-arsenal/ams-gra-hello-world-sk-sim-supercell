@@ -1,7 +1,7 @@
 [advisories]
 # Upstream dependency chain advisories:
 # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: Introduced via quick-xml <= 0.40.1 in the
-#   dis-rs 0.13 build-dependency chain. dis-rs uses quick-xml only at build time to
+#   dis-rs 0.14 build-dependency chain. dis-rs uses quick-xml only at build time to
 #   parse SISO-REF-010.xml and is not exposed to untrusted input at runtime. Upstream
 #   dis-rs has no release with quick-xml >= 0.41.0 yet. Track upstream dis-rs upgrades.
 ignore = [
