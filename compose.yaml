@@ -9,7 +9,13 @@ x-jsbsim: &jsbsim-base
   image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/sim/supercell/jsbsim:latest
   network_mode: host
   stop_grace_period: 1s
-  restart: on-failure
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/jsbsim-healthcheck"]
+    interval: 5s
+    timeout: 2s
+    retries: 3
+    start_period: 10s
 
 services:
   # ── JSBSim flight dynamics containers ─────────────────────────────────────
@@ -34,9 +40,19 @@ services:
     container_name: supercell
     network_mode: host
     depends_on:
-      - supercell-jsbsim-bandit
-      - supercell-jsbsim-bandit-2
-      - supercell-jsbsim-ownship
+      supercell-jsbsim-bandit:
+        condition: service_healthy
+      supercell-jsbsim-bandit-2:
+        condition: service_healthy
+      supercell-jsbsim-ownship:
+        condition: service_healthy
     command: --config /config/default.toml
     environment:
-      RUST_LOG: ${SUPERCELL_LOG_LEVEL:-}
+      RUST_LOG: ${SUPERCELL_LOG_LEVEL:-supercell=info}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/supercell", "--health-check"]
+      interval: 2s
+      timeout: 1s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped

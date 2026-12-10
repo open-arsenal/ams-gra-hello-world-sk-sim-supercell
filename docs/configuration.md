@@ -19,7 +19,7 @@ supercell --config <path/to/config.toml>
 | `settle_secs` | float | no | `5.0` | Startup settle window where stepping and publishing continue but control writes are suppressed. |
 | `waypoint_threshold_m` | float | no | `500.0` | 3D waypoint arrival radius in metres. Must be `> 0.0`. |
 | `geoid_undulation_m` | float | no | `0.0` | Geoid undulation (`N = HAE - MSL`) used for MSL→HAE conversion where applicable. |
-| `admin_bind_addr` | string | no | `None` | Admin HTTP server bind address. Exposes `/health`, `/ready`, `/status`, and `/metrics`. If unset, admin server does not run. Usually `0.0.0.0:21300` |
+| `admin_bind_addr` | string | no | `None` | Admin HTTP server bind address. Exposes `/health`, `/ready`, `/status`, and `/metrics`. If unset, admin server does not run. Local default in `config/default.toml` is `127.0.0.1:21300`; bind IP can be overridden via `SUPERCELL_ADMIN_ADDRESS` (`0.0.0.0` in `Containerfile`). |
 | `dis` | table | yes | — | DIS network and exercise settings. |
 | `flightgear` | table | no | — | FlightGear bridge settings. Omit to disable bridge. |
 | `oms` | table | no | — | OMS integration settings. Omit to disable OMS/LA-CAL setup. |
@@ -37,18 +37,18 @@ supercell --config <path/to/config.toml>
 
 ## `[oms.la-cal]` (optional)
 
-Presence of this table configures UCI LA-CAL publishing readiness. If present, startup begins maintaining the configured OWP WebSocket connection in a background thread and dynamic `SystemID` / `SubsystemID` UUIDs are resolved or generated via UUIDv5.
+Presence of this table configures UCI LA-CAL publishing readiness. If present, startup begins maintaining the configured OWP WebSocket connection in a background thread and dynamic `SystemID`, `SubsystemID`, `MissionID`, and `ServiceID` UUIDs are resolved or generated via UUIDv5.
 
 | Key | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `ws_url` | string | yes | — | Plain `ws://` WebSocket URL for the Sleet LA-CAL OWP endpoint. `wss://` is not supported by the current client build. |
-| `service_id` | string | yes | — | Service ID to identify as to the LA-CAL router. |
+| `service_id` | string | yes | — | Service ID to identify as to the LA-CAL router; also hashed with the resolved namespace to derive the deterministic UUIDv5 `ServiceID` for `ServiceStatus`. |
 | `system_uuid` | UUID string | no | — | UCI `SystemID` UUID for the ownship entity. If not provided, it is generated via UUIDv5. |
 | `subsystem_uuid` | UUID string | no | — | UCI `SubsystemID` UUID for the ownship entity. If not provided, it is generated via UUIDv5. |
-| `namespace_uuid` | UUID string | no | `507e...` | Realm UUID used for UUIDv5 deterministic generation. Overridden by `NAMESPACE_UUID` env var. |
+| `namespace_uuid` | UUID string | no | `507e...` | Realm UUID used for UUIDv5 deterministic generation. Overridden by `SUPERCELL_NAMESPACE_UUID`, then `NAMESPACE_UUID` (empty/whitespace-only values fall through). |
 | `system_name` | string | no | `"supercell"` | String name used for dynamic UUIDv5 `SystemID` generation. |
 | `subsystem_name` | string | no | `"supercell.platform"` | String name used for dynamic UUIDv5 `SubsystemID` generation. |
-| `mission_name` | string | no | `"mission"` | String name used for dynamic UUIDv5 `MissionID` generation. Overridden by `MISSION_NAME` env var. |
+| `mission_name` | string | no | `"mission"` | String name used for dynamic UUIDv5 `MissionID` generation and `MessageHeader.MissionID.DescriptiveLabel`. Overridden by `SUPERCELL_MISSION_NAME`, then `MISSION_NAME` (empty/whitespace-only values fall through). |
 | `classification` | string | no | `"U"` | Classification marking used in `SecurityInformation`. Examples: `"U"`, `"C"`, `"S"`, `"TS"`. |
 | `owner_producer` | string | no | `"USA"` | Owner/producer code used in `SecurityInformation`. Examples: `"USA"`, `"NATO"`, `"FGI"`. |
 | `position_hz` | float | yes | — | PositionReport publish rate in Hz. Must be `> 0.0`. |
@@ -136,8 +136,11 @@ Startup rejects:
 | Variable | Description |
 |---|---|
 | `RUST_LOG` | Runtime log filter for `tracing` output. |
-| `MISSION_NAME` | Explicit override for the `MissionID` generation name. |
-| `NAMESPACE_UUID` | Explicit override for the namespace/realm UUID. |
+| `SUPERCELL_ADMIN_ADDRESS` | Optional IPv4/IPv6 override for the bind IP of `admin_bind_addr` while preserving its configured port (`0.0.0.0` in `Containerfile`). |
+| `SUPERCELL_NAMESPACE_UUID` | Highest-precedence override for the UUIDv5 namespace/realm UUID. Empty or whitespace-only values fall through to `NAMESPACE_UUID`, `oms.la-cal.namespace_uuid`, then the default namespace UUID. |
+| `NAMESPACE_UUID` | Shared fallback override for the UUIDv5 namespace/realm UUID when `SUPERCELL_NAMESPACE_UUID` is unset or empty/whitespace-only. |
+| `SUPERCELL_MISSION_NAME` | Highest-precedence override for the `MissionID` generation name and `DescriptiveLabel`. Empty or whitespace-only values fall through to `MISSION_NAME`, `oms.la-cal.mission_name`, then `"mission"`. |
+| `MISSION_NAME` | Shared fallback override for the `MissionID` generation name and `DescriptiveLabel` when `SUPERCELL_MISSION_NAME` is unset or empty/whitespace-only. |
 
 ## CLI flags
 
@@ -149,3 +152,5 @@ Startup rejects:
 
 - Scenario/runtime settings: `CLI arguments > configuration file values > in-code defaults`.
 - Logging filter: `RUST_LOG > in-code default (supercell=info)`. `RUST_LOG` is the only external override for log filtering.
+- LA-CAL namespace UUID: `SUPERCELL_NAMESPACE_UUID > NAMESPACE_UUID > oms.la-cal.namespace_uuid > default namespace UUID` (empty or whitespace-only env values fall through).
+- LA-CAL mission name: `SUPERCELL_MISSION_NAME > MISSION_NAME > oms.la-cal.mission_name > "mission"` (empty or whitespace-only values fall through).

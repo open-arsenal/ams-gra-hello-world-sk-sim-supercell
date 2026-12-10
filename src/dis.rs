@@ -254,7 +254,8 @@ pub fn build_entity_state_pdu(state: &EntityState, exercise_id: u8, timestamp: u
         .build();
 
     Pdu {
-        header: PduHeader::new_v7(exercise_id, PduType::EntityState).with_time_stamp(timestamp),
+        header: PduHeader::new_v7(exercise_id, PduType::EntityState)
+            .with_timestamp(timestamp.into()),
         body: PduBody::EntityState(body),
     }
 }

@@ -2,7 +2,7 @@
 name = "supercell"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.98"
 description = "DIS simulator that steps fixed and JSBSim-backed entities and publishes EntityState PDUs over UDP"
 license = "Apache-2.0"
 repository = "https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/sim/supercell"
@@ -60,21 +60,21 @@ otlp = [
 ]
 
 [dependencies]
-dis-rs = "0.13"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
+dis-rs = "0.14.0"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 anyhow = "1"
-socket2 = "0.5"
-bytes = "1"
+socket2 = "0.6.5"
+bytes = "1.12.1"
 ctrlc = { version = "3", features = ["termination"] }
 map_3d = "0.1.7"
-rayon = "1"
-time = { version = "0.3", features = ["formatting", "macros"] }
+rayon = "1.12.0"
+time = { version = "0.3.55", features = ["formatting", "macros"] }
 sleet-client = { path = "sleet/sleet-client" }
 sleet-types = { path = "sleet/sleet-types" }
-tokio = { version = "1.50", features = [
+tokio = { version = "1.53.1", features = [
   "rt-multi-thread",
   "sync",
   "time",
@@ -82,17 +82,17 @@ tokio = { version = "1.50", features = [
   "io-util",
   "macros",
 ] }
-tokio-tungstenite = "0.29"
-futures-util = { version = "0.3.32", default-features = false, features = [
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.34", default-features = false, features = [
   "std",
 ] }
-serde_json = "1.0"
-uuid = { version = "1.23.1", features = ["serde", "v5"] }
+serde_json = "1.0.157"
+uuid = { version = "1.26.1", features = ["serde", "v5"] }
 
 metrics = "0.24"
-metrics-exporter-prometheus = "0.18"
-opentelemetry = { version = "0.31", optional = true }
-opentelemetry-otlp = { version = "0.31", optional = true, features = ["grpc-tonic"] }
-opentelemetry_sdk = { version = "0.31", optional = true, features = ["rt-tokio"] }
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
+opentelemetry = { version = "0.33.0", optional = true }
+opentelemetry-otlp = { version = "0.33.0", optional = true, features = ["grpc-tonic"] }
+opentelemetry_sdk = { version = "0.33.0", optional = true, features = ["rt-tokio"] }
 tonic = { version = "0.14", optional = true }
-tracing-opentelemetry = { version = "0.32", optional = true }
+tracing-opentelemetry = { version = "0.34.0", optional = true }

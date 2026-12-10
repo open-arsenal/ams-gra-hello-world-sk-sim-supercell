@@ -18,11 +18,15 @@ use supercell::sim::{RuntimeEntity, Simulation};
 
 type CapturedProperties = Arc<Mutex<Vec<(String, f64)>>>;
 
+type CapturedBatches = Arc<Mutex<Vec<Vec<(String, f64)>>>>;
+
 /// Mock `FdmHandle` that counts steps, returns a canned state, and captures property writes.
 struct MockFdmHandle {
     entity_id: u16,
     step_count: Arc<AtomicU32>,
     properties: CapturedProperties,
+    batches: Option<CapturedBatches>,
+    fail_batch: bool,
 }
 
 impl MockFdmHandle {
@@ -34,10 +38,23 @@ impl MockFdmHandle {
                 entity_id,
                 step_count: Arc::clone(&step_count),
                 properties: Arc::clone(&properties),
+                batches: None,
+                fail_batch: false,
             },
             step_count,
             properties,
         )
+    }
+
+    fn new_batch(
+        entity_id: u16,
+        fail_batch: bool,
+    ) -> (Self, CapturedBatches, CapturedProperties, Arc<AtomicU32>) {
+        let (mut handle, step_count, properties) = Self::new(entity_id);
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        handle.batches = Some(Arc::clone(&batches));
+        handle.fail_batch = fail_batch;
+        (handle, batches, properties, step_count)
     }
 }
 
@@ -71,6 +88,25 @@ impl FdmHandle for MockFdmHandle {
             .lock()
             .expect("properties lock poisoned")
             .push((name.to_string(), value));
+        Ok(())
+    }
+
+    fn set_properties(&mut self, properties: &[(&str, f64)]) -> anyhow::Result<()> {
+        if let Some(batches) = &self.batches {
+            batches.lock().expect("batches lock poisoned").push(
+                properties
+                    .iter()
+                    .map(|&(name, value)| (name.to_string(), value))
+                    .collect(),
+            );
+            if self.fail_batch {
+                anyhow::bail!("simulated partial batch ack failure");
+            }
+            return Ok(());
+        }
+        for &(name, value) in properties {
+            self.set_property(name, value)?;
+        }
         Ok(())
     }
 
@@ -1202,4 +1238,68 @@ fn autopilot_threshold_controls_manual_override_engagement() {
         !manual_throttle_written,
         "manual throttle command should not be written when throttle is below autopilot_threshold; got {props:?}"
     );
+}
+
+#[test]
+fn waypoint_autopilot_batches_controls_and_retires_failed_entity_before_step() {
+    let (healthy_fdm, healthy_batches, single_writes, healthy_steps) =
+        MockFdmHandle::new_batch(101, false);
+    let (failing_fdm, failing_batches, _, failing_steps) = MockFdmHandle::new_batch(102, true);
+
+    let entities = vec![
+        flying_entity(Box::new(healthy_fdm), flying_state(101), None),
+        flying_entity(Box::new(failing_fdm), flying_state(102), None),
+    ];
+
+    let running = Arc::new(AtomicBool::new(true));
+    stop_after(Arc::clone(&running), Duration::from_millis(200));
+
+    let mut sim = Simulation::new(entities, make_dis_publisher(0), None, 500.0, 1);
+    sim.start_fdms().expect("start_fdms");
+    sim.run(
+        &running,
+        20.0,
+        0.0,
+        &Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    )
+    .expect("run");
+
+    // Healthy entity uses batched writes in wire order and omits unchanged heading on tick 2+.
+    assert!(single_writes.lock().expect("properties lock").is_empty());
+    let batches = healthy_batches.lock().expect("batches lock");
+    assert!(
+        batches.len() >= 2,
+        "expected >= 2 batches, got {}",
+        batches.len()
+    );
+    assert_eq!(healthy_steps.load(Ordering::SeqCst) as usize, batches.len());
+    let names = |i: usize| {
+        batches[i]
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(0),
+        vec![
+            "ap/altitude_hold",
+            "ap/altitude_setpoint",
+            "ap/heading_setpoint",
+            "ap/heading_hold",
+            "ap/attitude_hold",
+        ]
+    );
+    assert_eq!(
+        names(1),
+        vec![
+            "ap/altitude_hold",
+            "ap/altitude_setpoint",
+            "ap/heading_hold",
+            "ap/attitude_hold",
+        ]
+    );
+
+    // Failing entity is retired after 1 batch attempt with 0 steps while sibling keeps running.
+    assert_eq!(failing_batches.lock().expect("batches lock").len(), 1);
+    assert_eq!(failing_steps.load(Ordering::SeqCst), 0);
 }

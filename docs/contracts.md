@@ -81,13 +81,13 @@ Field-level DIS details live in `docs/dis-entity-state-pdu.md`; frame/unit trans
     - `la-cal: LaCalConfig` (optional table)
   - `LaCalConfig` (`[oms.la-cal]`):
     - `ws_url: String` (required WebSocket URL text)
-    - `service_id: String` (required text)
+    - `service_id: String` (required text; also hashed with the resolved namespace to derive the deterministic UUIDv5 `ServiceID` for `ServiceStatus`)
     - `system_uuid: Option<Uuid>` (optional UUID string explicit override; generated via UUIDv5 otherwise)
     - `subsystem_uuid: Option<Uuid>` (optional UUID string explicit override; generated via UUIDv5 otherwise)
-    - `namespace_uuid: Option<Uuid>` (optional UUID string fallback for UUIDv5 generation namespace; overridden by `NAMESPACE_UUID` environment variable)
+    - `namespace_uuid: Option<Uuid>` (optional UUID string fallback for UUIDv5 generation namespace; overridden by `SUPERCELL_NAMESPACE_UUID`, then `NAMESPACE_UUID`, with empty/whitespace-only env values falling through)
     - `system_name: Option<String>` (optional string name for UUIDv5 system generation; defaults to `"supercell"`)
     - `subsystem_name: Option<String>` (optional string name for UUIDv5 subsystem generation; defaults to `"supercell.platform"`)
-    - `mission_name: Option<String>` (optional string name for UUIDv5 mission generation; falls back to `MISSION_NAME` env var, then defaults to `"mission"`)
+    - `mission_name: Option<String>` (optional string name for UUIDv5 mission generation and `MessageHeader.MissionID.DescriptiveLabel`; overridden by `SUPERCELL_MISSION_NAME`, then `MISSION_NAME`, with empty/whitespace-only values falling through to `"mission"`)
     - `classification: ClassificationEnum` (optional UCI classification; defaults to `U`)
     - `owner_producer: OwnerProducerEnum` (optional UCI owner/producer code; defaults to `USA`)
     - `position_hz: f64` (required, must be `> 0.0`)
@@ -103,7 +103,7 @@ Field-level DIS details live in `docs/dis-entity-state-pdu.md`; frame/unit trans
   - Startup enforces `flightgear.override_timeout_secs >= 0.0` when FlightGear bridge is configured.
   - Startup enforces `oms.la-cal.position_hz > 0.0` and `oms.la-cal.prd_hz > 0.0` when LA-CAL config is present.
   - Startup starts the background OWP connection manager when `[oms.la-cal]` is configured; connection failures are handled asynchronously and do not fail startup after the manager starts.
-  - Startup resolves `SystemID`, `SubsystemID`, and `MissionID` via UUIDv5 generation using the provided or default realm (`namespace_uuid`) and names (`system_name`, `subsystem_name`, `mission_name`) when explicit UUID overrides (`system_uuid`, `subsystem_uuid`) are not provided.
+  - Startup resolves `SystemID`, `SubsystemID`, `MissionID`, and `ServiceID` via UUIDv5 generation using the resolved namespace (`SUPERCELL_NAMESPACE_UUID` -> `NAMESPACE_UUID` -> `namespace_uuid` -> default) and names (`system_name`, `subsystem_name`, resolved mission name, `service_id`) when explicit UUID overrides (`system_uuid`, `subsystem_uuid`) are not provided.
 - **Error handling:**
   - Read/parse/validation errors are fatal startup errors.
 - **Security:**
@@ -250,12 +250,13 @@ Field-level DIS details live in `docs/dis-entity-state-pdu.md`; frame/unit trans
 - **Transport:** Outbound plain WebSocket (`ws://`) over TCP to `oms.la-cal.ws_url`
 - **Schema:**
   - Startup performs a standard WebSocket client handshake when `[oms.la-cal]` is present.
-  - The runtime emits `mission.position-report`, `mission.system-status`, `mission.navigation-report`, and `mission.route-plan` OWP `PUB` frames containing JSON-serialized UCI payloads. `mission.route-plan` is only published for entities that have an active mission waypoint sequence.
-  - Emission rates are governed by `oms.la-cal.position_hz` and `oms.la-cal.prd_hz`.
+  - The runtime emits `mission.position-report`, `mission.system-status`, `mission.service-status`, `mission.navigation-report`, and `mission.route-plan` OWP `PUB` frames containing JSON-serialized UCI payloads. `mission.route-plan` is only published for entities that have an active mission waypoint sequence.
+  - Emission rates are governed by `oms.la-cal.position_hz` (`mission.position-report`), `oms.la-cal.prd_hz` (`mission.system-status`, `mission.navigation-report`, `mission.route-plan`), and a fixed `5s` periodic interval (`mission.service-status`, independent of entity state availability).
+  - The `mission.service-status` message publishes a UCI v2.5 `ServiceStatus` payload (`ServiceStatus` root key) every `5s` with a deterministic UUIDv5 `ServiceID` derived from the resolved namespace and `oms.la-cal.service_id` (populated in both `MessageHeader.ServiceID` and `MessageData.ServiceID` with `DescriptiveLabel` set to `service_id`), ISO-8601 duration uptime (`TimeUp` as `PT<secs>S`), and `ServiceState` set to `Normal` once startup completes or `Degraded` while initializing. Server and invalid-input publish rejections are logged without aborting the connection, while transport and protocol errors trigger reconnect.
   - All outbound UCI messages have `MessageHeader.Mode` explicitly set to `SIMULATION` (SIMULATED mode).
   - All outbound UCI messages have `MessageHeader.Timestamp` set to the current system wall-clock time (`xs:dateTime` string in UTC), ensuring downstream staleness/latency checks avoid internal simulation clock drift.
   - The `mission.position-report` message populates `SimulationTargetNumber` using a 64-bit integer representation of the DIS triplet (`(site_id << 32) | (application_id << 16) | entity_id`) to provide an explicit truth-mapping to the underlying simulated platform.
-  - All outbound UCI messages include a `MissionID` in the `MessageHeader`, generated via UUIDv5 from the resolved `MISSION_NAME` and `NAMESPACE_UUID`.
+  - All outbound UCI messages include a `MissionID` in the `MessageHeader`, generated via UUIDv5 from the resolved mission name (`SUPERCELL_MISSION_NAME` -> `MISSION_NAME` -> `oms.la-cal.mission_name` -> `"mission"`) and namespace UUID (`SUPERCELL_NAMESPACE_UUID` -> `NAMESPACE_UUID` -> `oms.la-cal.namespace_uuid` -> default), with `DescriptiveLabel` set to the resolved mission name.
   - All outbound UCI messages include explicitly configured `SecurityInformation` fields (`classification` and `owner_producer`), defaulting to `U` and `USA`.
 - **Validation:**
   - `oms.la-cal.ws_url` must be accepted by the WebSocket client as a valid URL.
