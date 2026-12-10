@@ -1,6 +1,6 @@
 # JSBSim Flight Dynamics Container
 
-Builds [JSBSim v1.2.4](https://github.com/JSBSim-Team/jsbsim/tree/v1.2.4) from source with a precision patch and packages it with the stock data tree.
+Builds [JSBSim v1.3.3](https://github.com/JSBSim-Team/jsbsim/tree/v1.3.3) from source with a precision patch and packages it with the stock data tree.
 
 Each container instance runs a single JSBSim process with a TCP console. The port is baked into the aircraft model's `<input port="N"/>` element. The container starts suspended (`--suspend`) — supercell drives it via `iterate()` over TCP.
 
@@ -14,7 +14,7 @@ See `LICENSES/jsbsim/README` for full provenance and LGPL compliance details.
 
 ```bash
 # Build
-podman build -t jsbsim:dev -f jsbsim/Containerfile jsbsim/
+podman build --format docker -t jsbsim:dev -f jsbsim/Containerfile .
 
 # Run (aircraft config mounted at runtime)
 podman run --rm --network host \

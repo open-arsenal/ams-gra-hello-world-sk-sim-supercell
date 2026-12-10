@@ -123,7 +123,10 @@ fn main() -> Result<()> {
     .context("set ctrl-c handler")?;
 
     // ── Build RuntimeEntity list ──────────────────────────────────────────────
-    let mut entities = build_runtime_entities(&config, running.as_ref())?;
+    let entities_result = build_runtime_entities(&config, running.as_ref());
+    let Some(mut entities) = resolve_startup_entities(entities_result, running.as_ref())? else {
+        return Ok(());
+    };
 
     // ── Validate configured ownship exists ─────────────────────────────
     let target_id = config.entities.ownship.base.entity_id;
@@ -165,7 +168,7 @@ fn main() -> Result<()> {
     // ── Admin Server ──────────────────────────────────────────────────────────
     let last_tick_epoch_secs = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
-    if let Some(admin_addr) = config.admin_bind_addr.clone() {
+    if let Some(admin_addr) = config.resolve_admin_bind_addr()? {
         supercell::admin::spawn_admin_server(
             admin_addr,
             Arc::clone(&last_tick_epoch_secs),
@@ -279,6 +282,17 @@ fn run_health_check(port: u16) -> Result<(), String> {
             response.lines().next().unwrap_or("")
         ))
     }
+}
+
+fn resolve_startup_entities(
+    result: Result<Vec<RuntimeEntity>>,
+    running: &AtomicBool,
+) -> Result<Option<Vec<RuntimeEntity>>> {
+    if !running.load(Ordering::SeqCst) {
+        info!("supercell shutdown requested during JSBSim startup wait");
+        return Ok(None);
+    }
+    result.map(Some)
 }
 
 fn build_runtime_entities(
@@ -597,5 +611,31 @@ mod tests {
             err.to_string().contains("FDM startup failed") || err.to_string().contains("cancelled"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn resolve_startup_entities_returns_none_when_shutdown_requested() {
+        let running = AtomicBool::new(false);
+        let err_result = resolve_startup_entities(Err(anyhow!("startup cancelled")), &running);
+        let Ok(err_entities) = err_result else {
+            panic!("shutdown during startup should exit cleanly");
+        };
+        assert!(err_entities.is_none());
+
+        let ok_result = resolve_startup_entities(Ok(Vec::new()), &running);
+        let Ok(ok_entities) = ok_result else {
+            panic!("shutdown after entity build should also exit cleanly");
+        };
+        assert!(ok_entities.is_none());
+    }
+
+    #[test]
+    fn resolve_startup_entities_propagates_error_while_running() {
+        let running = AtomicBool::new(true);
+        let result = resolve_startup_entities(Err(anyhow!("connection refused")), &running);
+        let Err(err) = result else {
+            panic!("startup error must propagate while running");
+        };
+        assert!(err.to_string().contains("connection refused"));
     }
 }

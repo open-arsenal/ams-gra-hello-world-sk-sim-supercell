@@ -72,11 +72,11 @@ feature-depth = 1
 ignore = [
     # RUSTSEC-2026-0194 and RUSTSEC-2026-0195: quick-xml <= 0.40.1 vulnerability
     # (algorithmic complexity / namespace allocation DoS).
-    # Introduced via dis-rs 0.13 as a build-dependency only (used by build.rs
+    # Introduced via dis-rs 0.14 as a build-dependency only (used by build.rs
     # to parse SISO-REF-010.xml at compile time; not present in runtime binary).
     # Upstream dis-rs has no release with quick-xml >= 0.41.0 yet.
-    { id = "RUSTSEC-2026-0194", reason = "Build-dependency of dis-rs 0.13 used only at compile time to parse SISO-REF-010.xml; not exposed to runtime input. No upstream dis-rs release with quick-xml >= 0.41.0 available yet." },
-    { id = "RUSTSEC-2026-0195", reason = "Build-dependency of dis-rs 0.13 used only at compile time to parse SISO-REF-010.xml; not exposed to runtime input. No upstream dis-rs release with quick-xml >= 0.41.0 available yet." },
+    { id = "RUSTSEC-2026-0194", reason = "Build-dependency of dis-rs 0.14 used only at compile time to parse SISO-REF-010.xml; not exposed to runtime input. No upstream dis-rs release with quick-xml >= 0.41.0 available yet." },
+    { id = "RUSTSEC-2026-0195", reason = "Build-dependency of dis-rs 0.14 used only at compile time to parse SISO-REF-010.xml; not exposed to runtime input. No upstream dis-rs release with quick-xml >= 0.41.0 available yet." },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.

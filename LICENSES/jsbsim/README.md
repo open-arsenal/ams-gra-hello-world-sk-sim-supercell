@@ -1,12 +1,12 @@
 ---
 LICENSE: LGPL-2.1-only
-SOURCE: https://raw.githubusercontent.com/JSBSim-Team/jsbsim/v1.2.4/COPYING
+SOURCE: https://raw.githubusercontent.com/JSBSim-Team/jsbsim/v1.3.3/COPYING
 ---
 
 # JSBSim Flight Dynamics Model
 
 - **Repository:** https://github.com/JSBSim-Team/jsbsim
-- **Version:** 1.2.4
+- **Version:** 1.3.3
 - **License:** LGPL-2.1-only (see LICENSE in this directory)
 
 ## Modifications

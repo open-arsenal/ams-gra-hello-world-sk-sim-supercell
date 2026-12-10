@@ -11,7 +11,7 @@ waypoint_threshold_m = 500.0
 # Geoid undulation approximation for this scenario area.
 geoid_undulation_m = -39.0
 
-admin_bind_addr = "0.0.0.0:21300"
+admin_bind_addr = "127.0.0.1:21300"
 
 [dis]
 multicast_addr = "239.1.2.3"

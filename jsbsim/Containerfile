@@ -1,20 +1,24 @@
-# JSBSim v1.2.4 flight dynamics container.
+# JSBSim v1.3.3 flight dynamics container.
 # See jsbsim/README.md for usage and build details.
 
-ARG BUILD_IMAGE=quay.io/almalinuxorg/almalinux:10.1-20260129
-ARG RUNTIME_IMAGE=quay.io/almalinuxorg/10-micro:10.1-20260129
+ARG BUILD_IMAGE=quay.io/almalinuxorg/almalinux:10.2-20261114
+ARG RUNTIME_IMAGE=quay.io/almalinuxorg/10-micro:10.2-20261114
+ARG JSBSIM_VERSION=1.3.3
+ARG JSBSIM_SHA256=e102dadba6f7f2b4d2f1d056d0e25ae87fa350ef440d573e0151e6221de73a62
 
 # ---- Builder ----
 FROM ${BUILD_IMAGE} AS builder
+ARG JSBSIM_VERSION
+ARG JSBSIM_SHA256
 
 RUN dnf install -y gcc make cmake gcc-c++ expat-devel curl && \
     dnf clean all
 
-RUN curl -fsSL https://github.com/JSBSim-Team/jsbsim/archive/refs/tags/v1.2.4.tar.gz \
+RUN curl -fsSL "https://github.com/JSBSim-Team/jsbsim/archive/refs/tags/v${JSBSIM_VERSION}.tar.gz" \
         -o /tmp/jsbsim.tar.gz && \
-    echo "73642c2ee698dad426899ef1752300b59ff5b3a3c48efb5aa01d71188970b1e9  /tmp/jsbsim.tar.gz" | sha256sum -c - && \
+    echo "${JSBSIM_SHA256}  /tmp/jsbsim.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/jsbsim.tar.gz -C /tmp && \
-    cd /tmp/jsbsim-1.2.4 && \
+    cd "/tmp/jsbsim-${JSBSIM_VERSION}" && \
     sed -i 's/setprecision(6)/setprecision(15)/g' src/input_output/FGInputSocket.cpp && \
     mkdir build && cd build && \
     cmake .. \
@@ -24,22 +28,36 @@ RUN curl -fsSL https://github.com/JSBSim-Team/jsbsim/archive/refs/tags/v1.2.4.ta
     make -j$(nproc) JSBSim && \
     make install && \
     mkdir -p /usr/local/jsbsim && \
-    cp -r /tmp/jsbsim-1.2.4/aircraft  /usr/local/jsbsim/aircraft && \
-    cp -r /tmp/jsbsim-1.2.4/engine    /usr/local/jsbsim/engine && \
-    cp -r /tmp/jsbsim-1.2.4/systems   /usr/local/jsbsim/systems && \
-    rm -rf /tmp/jsbsim.tar.gz /tmp/jsbsim-1.2.4
+    cp -r "/tmp/jsbsim-${JSBSIM_VERSION}/aircraft"  /usr/local/jsbsim/aircraft && \
+    cp -r "/tmp/jsbsim-${JSBSIM_VERSION}/engine"    /usr/local/jsbsim/engine && \
+    cp -r "/tmp/jsbsim-${JSBSIM_VERSION}/systems"   /usr/local/jsbsim/systems && \
+    rm -rf /tmp/jsbsim.tar.gz "/tmp/jsbsim-${JSBSIM_VERSION}"
+
+COPY jsbsim/jsbsim_healthcheck.c /tmp/jsbsim_healthcheck.c
+RUN gcc -O2 -Wall -Wextra -Werror /tmp/jsbsim_healthcheck.c -o /usr/local/bin/jsbsim-healthcheck && \
+    rm -f /tmp/jsbsim_healthcheck.c
 
 # ---- Runtime ----
 FROM ${RUNTIME_IMAGE}
 
+RUN echo 'jsbsim:x:1000:1000::/tmp:/bin/sh' >> /etc/passwd && \
+    echo 'jsbsim:x:1000:' >> /etc/group
+
 COPY --from=builder /lib64/libstdc++.so.6 /lib64/libstdc++.so.6
 COPY --from=builder /usr/local/bin/JSBSim /usr/local/bin/JSBSim
+COPY --from=builder /usr/local/bin/jsbsim-healthcheck /usr/local/bin/jsbsim-healthcheck
 COPY --from=builder /usr/local/jsbsim /usr/local/jsbsim
 
 # Bake project-default aircraft configs into the runtime image.
 COPY config/jsbsim_aircraft/ /usr/local/jsbsim/aircraft/
 
+USER 1000
+WORKDIR /tmp
+
 STOPSIGNAL SIGKILL
+
+HEALTHCHECK --interval=5s --timeout=2s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/jsbsim-healthcheck"]
 
 ENTRYPOINT ["JSBSim", \
     "--root=/usr/local/jsbsim", \

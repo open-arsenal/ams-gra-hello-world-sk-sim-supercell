@@ -1,6 +1,7 @@
 //! Scenario configuration model and validation.
 
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -33,8 +34,9 @@ pub struct SupercellConfig {
     pub flightgear: Option<FlightGearConfig>,
     /// Optional OMS integration configuration.
     pub oms: Option<OmsConfig>,
-    /// Admin HTTP server bind address (e.g. "0.0.0.0:21300").
+    /// Admin HTTP server bind address (e.g. "127.0.0.1:21300").
     /// Required to expose `/health`, `/ready`, `/status`, and Prometheus `/metrics`.
+    /// Its bind IP may be overridden by `SUPERCELL_ADMIN_ADDRESS`.
     pub admin_bind_addr: Option<String>,
     /// Waypoint arrival threshold radius in metres.
     ///
@@ -84,6 +86,39 @@ fn default_fg_ctrls_recv_port() -> u16 {
 }
 
 impl SupercellConfig {
+    /// Resolve `admin_bind_addr`, applying an optional `SUPERCELL_ADMIN_ADDRESS` IP override.
+    pub fn resolve_admin_bind_addr(&self) -> Result<Option<String>> {
+        self.resolve_admin_bind_addr_from(|k| std::env::var(k).ok())
+    }
+
+    /// Resolve `admin_bind_addr` using a caller-supplied environment lookup function.
+    pub fn resolve_admin_bind_addr_from<F>(&self, get_env: F) -> Result<Option<String>>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let Some(ref raw_addr) = self.admin_bind_addr else {
+            return Ok(None);
+        };
+        let Some(override_ip) = get_env("SUPERCELL_ADMIN_ADDRESS")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(Some(raw_addr.clone()));
+        };
+        let ip: IpAddr = override_ip.parse().map_err(|_| {
+            anyhow::anyhow!(
+                "invalid SUPERCELL_ADMIN_ADDRESS='{override_ip}'; expected a valid IPv4 or IPv6 address"
+            )
+        })?;
+        let mut socket_addr: SocketAddr = raw_addr.parse().map_err(|_| {
+            anyhow::anyhow!(
+                "invalid admin_bind_addr='{raw_addr}'; expected a valid socket address when overriding with SUPERCELL_ADMIN_ADDRESS"
+            )
+        })?;
+        socket_addr.set_ip(ip);
+        Ok(Some(socket_addr.to_string()))
+    }
+
     /// Validate startup/runtime config contracts that are not fully captured by
     /// TOML type deserialization.
     pub fn validate_runtime_contracts(&self) -> Result<()> {
@@ -124,12 +159,14 @@ pub struct LaCalConfig {
     /// UUID that identifies SuperCell's ownship as the UCI subsystem.
     pub subsystem_uuid: Option<Uuid>,
     /// Environment/Namespace UUID for UUIDv5 deterministic generation.
+    /// Overridden by `SUPERCELL_NAMESPACE_UUID` or `NAMESPACE_UUID` when set and non-empty.
     pub namespace_uuid: Option<Uuid>,
     /// System name for UUIDv5 generation (default: "supercell").
     pub system_name: Option<String>,
     /// Subsystem name for UUIDv5 generation (default: "supercell.platform").
     pub subsystem_name: Option<String>,
-    /// Optional mission name. If omitted, checks `MISSION_NAME` env var, then falls back to "mission".
+    /// Optional mission name. Overridden by `SUPERCELL_MISSION_NAME` or `MISSION_NAME`
+    /// when set and non-empty, otherwise falls back to `"mission"`.
     pub mission_name: Option<String>,
     /// Classification level for outbound UCI messages.
     #[serde(default = "default_classification")]
@@ -151,6 +188,20 @@ fn default_owner_producer() -> OwnerProducerEnum {
     OwnerProducerEnum::Usa
 }
 
+/// Default namespace UUID used for deterministic UUIDv5 generation.
+pub const DEFAULT_NAMESPACE_UUID: Uuid = Uuid::from_u128(0x507e_1ce1_1111_4444_8888_507e_1ce1_1111);
+
+fn first_non_empty_env<F>(get_env: &F, keys: &[&'static str]) -> Option<(&'static str, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    keys.iter().find_map(|&key| {
+        get_env(key)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| (key, s.trim().to_string()))
+    })
+}
+
 impl LaCalConfig {
     /// Validate runtime contracts for LA-CAL configuration values.
     pub fn validate_runtime_contracts(&self) -> Result<()> {
@@ -159,20 +210,76 @@ impl LaCalConfig {
         validate_la_cal_publish_rate("prd_hz", self.prd_hz)
     }
 
+    /// Resolve the UUIDv5 namespace from `SUPERCELL_NAMESPACE_UUID`, `NAMESPACE_UUID`,
+    /// config, or [`DEFAULT_NAMESPACE_UUID`].
+    pub fn resolve_namespace(&self) -> Result<Uuid> {
+        self.resolve_namespace_from(|key| std::env::var(key).ok())
+    }
+
+    /// Resolve the UUIDv5 namespace using an injected environment lookup function.
+    pub fn resolve_namespace_from<F>(&self, get_env: F) -> Result<Uuid>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if let Some((var_name, raw)) =
+            first_non_empty_env(&get_env, &["SUPERCELL_NAMESPACE_UUID", "NAMESPACE_UUID"])
+        {
+            raw.parse::<Uuid>().map_err(|e| {
+                anyhow::anyhow!("{var_name} environment variable must be a valid UUID string: {e}")
+            })
+        } else {
+            Ok(self.namespace_uuid.unwrap_or(DEFAULT_NAMESPACE_UUID))
+        }
+    }
+
+    /// Resolve the mission name from `SUPERCELL_MISSION_NAME`, `MISSION_NAME`,
+    /// config, or `"mission"`.
+    pub fn resolve_mission_name(&self) -> String {
+        self.resolve_mission_name_from(|key| std::env::var(key).ok())
+    }
+
+    /// Resolve the mission name using an injected environment lookup function.
+    pub fn resolve_mission_name_from<F>(&self, get_env: F) -> String
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        first_non_empty_env(&get_env, &["SUPERCELL_MISSION_NAME", "MISSION_NAME"])
+            .map(|(_, value)| value)
+            .or_else(|| {
+                self.mission_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "mission".to_string())
+    }
+
+    /// Resolve the deterministic UUIDv5 `ServiceID` from the active namespace and `service_id`.
+    pub fn resolve_service_uuid(&self) -> Result<Uuid> {
+        self.resolve_service_uuid_from(|key| std::env::var(key).ok())
+    }
+
+    /// Resolve the deterministic UUIDv5 `ServiceID` using an injected environment lookup function.
+    pub fn resolve_service_uuid_from<F>(&self, get_env: F) -> Result<Uuid>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let namespace = self.resolve_namespace_from(get_env)?;
+        Ok(Uuid::new_v5(&namespace, self.service_id.as_bytes()))
+    }
+
     /// Resolve `SystemID`, `SubsystemID`, and `MissionID` using explicit overrides or UUIDv5 generation.
     pub fn resolve_uuids(&self) -> Result<(Uuid, Uuid, Uuid)> {
-        let default_namespace = Uuid::parse_str("507e1ce1-1111-4444-8888-507e1ce11111").unwrap();
+        self.resolve_uuids_from(|key| std::env::var(key).ok())
+    }
 
-        let namespace = if let Ok(s) = std::env::var("NAMESPACE_UUID") {
-            s.parse::<Uuid>().map_err(|e| {
-                anyhow::anyhow!(
-                    "NAMESPACE_UUID environment variable must be a valid UUID string: {}",
-                    e
-                )
-            })?
-        } else {
-            self.namespace_uuid.unwrap_or(default_namespace)
-        };
+    /// Resolve `SystemID`, `SubsystemID`, and `MissionID` using an injected environment lookup function.
+    pub fn resolve_uuids_from<F>(&self, get_env: F) -> Result<(Uuid, Uuid, Uuid)>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let namespace = self.resolve_namespace_from(&get_env)?;
 
         let system_uuid = self.system_uuid.unwrap_or_else(|| {
             let system_name = self.system_name.as_deref().unwrap_or("supercell");
@@ -187,14 +294,7 @@ impl LaCalConfig {
             Uuid::new_v5(&namespace, subsystem_name.as_bytes())
         });
 
-        let mission_name = if let Ok(s) = std::env::var("MISSION_NAME") {
-            s
-        } else {
-            self.mission_name
-                .clone()
-                .unwrap_or_else(|| "mission".to_string())
-        };
-
+        let mission_name = self.resolve_mission_name_from(&get_env);
         let mission_uuid = Uuid::new_v5(&namespace, mission_name.as_bytes());
 
         Ok((system_uuid, subsystem_uuid, mission_uuid))
@@ -629,9 +729,8 @@ mod tests {
         assert!(config.validate_runtime_contracts().is_ok());
     }
 
-    #[test]
-    fn resolve_uuids_uses_defaults() {
-        let la_cal = LaCalConfig {
+    fn base_la_cal() -> LaCalConfig {
+        LaCalConfig {
             ws_url: "ws://127.0.0.1:8080/owp".to_string(),
             service_id: "supercell".to_string(),
             system_uuid: None,
@@ -644,88 +743,38 @@ mod tests {
             owner_producer: OwnerProducerEnum::Usa,
             position_hz: 10.0,
             prd_hz: 2.0,
-        };
+        }
+    }
 
-        // Instead of unsafe set_var which fails the forbidden unsafe_code lint,
-        // we pass the custom value through a helper function or rely on the `namespace_uuid`
-        // fallback being used when the env var is not present. But for a unit test of the
-        // fallback chain itself, we'll just test that `namespace_uuid` overrides the default
-        // when the environment variable is not present.
+    #[test]
+    fn resolve_uuids_uses_defaults() {
+        let la_cal = base_la_cal();
+        let (sys, sub, mis) = la_cal.resolve_uuids_from(|_| None).unwrap();
 
-        let (sys, sub, mis) = la_cal.resolve_uuids().unwrap();
-
-        let default_namespace = Uuid::parse_str("507e1ce1-1111-4444-8888-507e1ce11111").unwrap();
-        // Since we can't reliably and safely override the environment in tests due to
-        // the forbid(unsafe_code) lint and thread-safety of env::set_var, we verify
-        // that if NAMESPACE_UUID is somehow present, we still successfully return UUIDs,
-        // and if absent, it falls back to the default.
-        // We'll assert they match *either* the environment var override OR the default fallback
-        // to avoid flakiness if the env var leaks from the runner.
-
-        let active_namespace = if let Ok(s) = std::env::var("NAMESPACE_UUID") {
-            s.parse::<Uuid>().unwrap_or(default_namespace)
-        } else {
-            default_namespace
-        };
-
-        let active_mission = if let Ok(s) = std::env::var("MISSION_NAME") {
-            s
-        } else {
-            "mission".to_string()
-        };
-
-        let expected_sys = Uuid::new_v5(&active_namespace, b"supercell");
-        let expected_sub = Uuid::new_v5(&active_namespace, b"supercell.platform");
-        let expected_mis = Uuid::new_v5(&active_namespace, active_mission.as_bytes());
-
-        assert_eq!(sys, expected_sys);
-        assert_eq!(sub, expected_sub);
-        assert_eq!(mis, expected_mis);
+        assert_eq!(sys, Uuid::new_v5(&DEFAULT_NAMESPACE_UUID, b"supercell"));
+        assert_eq!(
+            sub,
+            Uuid::new_v5(&DEFAULT_NAMESPACE_UUID, b"supercell.platform")
+        );
+        assert_eq!(mis, Uuid::new_v5(&DEFAULT_NAMESPACE_UUID, b"mission"));
     }
 
     #[test]
     fn resolve_uuids_uses_explicit_namespace() {
         let custom_namespace = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let la_cal = LaCalConfig {
-            ws_url: "ws://127.0.0.1:8080/owp".to_string(),
-            service_id: "supercell".to_string(),
-            system_uuid: None,
-            subsystem_uuid: None,
             namespace_uuid: Some(custom_namespace),
             system_name: Some("test_sys".to_string()),
             subsystem_name: Some("test_sub".to_string()),
             mission_name: Some("test_mission".to_string()),
-            classification: ClassificationEnum::U,
-            owner_producer: OwnerProducerEnum::Usa,
-            position_hz: 10.0,
-            prd_hz: 2.0,
+            ..base_la_cal()
         };
 
-        // The namespace_uuid should only apply if NAMESPACE_UUID env var is absent,
-        // but since we can't unset it safely in this test environment, we'll just check
-        // the resolution result matches whichever takes precedence.
+        let (sys, sub, mis) = la_cal.resolve_uuids_from(|_| None).unwrap();
 
-        let active_namespace = if let Ok(s) = std::env::var("NAMESPACE_UUID") {
-            s.parse::<Uuid>().unwrap_or(custom_namespace)
-        } else {
-            custom_namespace
-        };
-
-        let active_mission = if let Ok(s) = std::env::var("MISSION_NAME") {
-            s
-        } else {
-            "test_mission".to_string()
-        };
-
-        let (sys, sub, mis) = la_cal.resolve_uuids().unwrap();
-
-        let expected_sys = Uuid::new_v5(&active_namespace, b"test_sys");
-        let expected_sub = Uuid::new_v5(&active_namespace, b"test_sub");
-        let expected_mis = Uuid::new_v5(&active_namespace, active_mission.as_bytes());
-
-        assert_eq!(sys, expected_sys);
-        assert_eq!(sub, expected_sub);
-        assert_eq!(mis, expected_mis);
+        assert_eq!(sys, Uuid::new_v5(&custom_namespace, b"test_sys"));
+        assert_eq!(sub, Uuid::new_v5(&custom_namespace, b"test_sub"));
+        assert_eq!(mis, Uuid::new_v5(&custom_namespace, b"test_mission"));
     }
 
     #[test]
@@ -733,23 +782,148 @@ mod tests {
         let explicit_sys = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
         let explicit_sub = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
         let la_cal = LaCalConfig {
-            ws_url: "ws://127.0.0.1:8080/owp".to_string(),
-            service_id: "supercell".to_string(),
             system_uuid: Some(explicit_sys),
             subsystem_uuid: Some(explicit_sub),
-            namespace_uuid: None,
-            system_name: None,
-            subsystem_name: None,
-            mission_name: None,
-            classification: ClassificationEnum::U,
-            owner_producer: OwnerProducerEnum::Usa,
-            position_hz: 10.0,
-            prd_hz: 2.0,
+            ..base_la_cal()
         };
 
-        let (sys, sub, _mis) = la_cal.resolve_uuids().unwrap();
+        let (sys, sub, _mis) = la_cal.resolve_uuids_from(|_| None).unwrap();
 
         assert_eq!(sys, explicit_sys);
         assert_eq!(sub, explicit_sub);
+    }
+
+    #[test]
+    fn resolve_namespace_env_precedence_and_empty_normalization() {
+        let cfg_ns = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
+        let shared_ns = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let supercell_ns = Uuid::parse_str("33333333-3333-3333-3333-333333333333").unwrap();
+        let la_cal = LaCalConfig {
+            namespace_uuid: Some(cfg_ns),
+            ..base_la_cal()
+        };
+
+        // SUPERCELL_NAMESPACE_UUID beats NAMESPACE_UUID and config.
+        let resolved = la_cal
+            .resolve_namespace_from(|k| match k {
+                "SUPERCELL_NAMESPACE_UUID" => Some(format!("  {supercell_ns}  ")),
+                "NAMESPACE_UUID" => Some(shared_ns.to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(resolved, supercell_ns);
+
+        // Empty/whitespace-only SUPERCELL_NAMESPACE_UUID falls through to NAMESPACE_UUID.
+        let resolved = la_cal
+            .resolve_namespace_from(|k| match k {
+                "SUPERCELL_NAMESPACE_UUID" => Some("   ".to_string()),
+                "NAMESPACE_UUID" => Some(shared_ns.to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(resolved, shared_ns);
+
+        // Empty/whitespace-only env vars never fail startup and fall back to config/default.
+        let resolved = la_cal
+            .resolve_namespace_from(|k| match k {
+                "SUPERCELL_NAMESPACE_UUID" => Some(String::new()),
+                "NAMESPACE_UUID" => Some(" \t\n ".to_string()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(resolved, cfg_ns);
+
+        let default_resolved = base_la_cal()
+            .resolve_namespace_from(|k| match k {
+                "SUPERCELL_NAMESPACE_UUID" | "NAMESPACE_UUID" => Some(String::new()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(default_resolved, DEFAULT_NAMESPACE_UUID);
+
+        // Invalid non-empty env var returns an error naming the env var.
+        let err = la_cal
+            .resolve_namespace_from(|k| match k {
+                "SUPERCELL_NAMESPACE_UUID" => Some("not-a-uuid".to_string()),
+                _ => None,
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("SUPERCELL_NAMESPACE_UUID"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn resolve_mission_name_env_precedence_and_empty_normalization() {
+        let la_cal = LaCalConfig {
+            mission_name: Some("config-mission".to_string()),
+            ..base_la_cal()
+        };
+
+        // SUPERCELL_MISSION_NAME beats MISSION_NAME and config.
+        let name = la_cal.resolve_mission_name_from(|k| match k {
+            "SUPERCELL_MISSION_NAME" => Some("  alpha  ".to_string()),
+            "MISSION_NAME" => Some("beta".to_string()),
+            _ => None,
+        });
+        assert_eq!(name, "alpha");
+
+        // Empty/whitespace-only SUPERCELL_MISSION_NAME falls through to MISSION_NAME.
+        let name = la_cal.resolve_mission_name_from(|k| match k {
+            "SUPERCELL_MISSION_NAME" => Some("   ".to_string()),
+            "MISSION_NAME" => Some(" beta ".to_string()),
+            _ => None,
+        });
+        assert_eq!(name, "beta");
+
+        // Empty/whitespace-only env vars fall back to config, then "mission".
+        let name = la_cal.resolve_mission_name_from(|k| match k {
+            "SUPERCELL_MISSION_NAME" => Some(String::new()),
+            "MISSION_NAME" => Some("   ".to_string()),
+            _ => None,
+        });
+        assert_eq!(name, "config-mission");
+
+        let default_name = LaCalConfig {
+            mission_name: Some("   ".to_string()),
+            ..base_la_cal()
+        }
+        .resolve_mission_name_from(|k| match k {
+            "SUPERCELL_MISSION_NAME" | "MISSION_NAME" => Some(String::new()),
+            _ => None,
+        });
+        assert_eq!(default_name, "mission");
+    }
+
+    #[test]
+    fn resolve_admin_bind_addr_applies_env_override() {
+        let mut cfg: SupercellConfig =
+            toml::from_str(include_str!("../config/default.toml")).expect("default.toml parses");
+        assert_eq!(
+            cfg.resolve_admin_bind_addr_from(|_| None).unwrap(),
+            Some("127.0.0.1:21300".to_string())
+        );
+        assert_eq!(
+            cfg.resolve_admin_bind_addr_from(|k| match k {
+                "SUPERCELL_ADMIN_ADDRESS" => Some(" 0.0.0.0 ".to_string()),
+                _ => None,
+            })
+            .unwrap(),
+            Some("0.0.0.0:21300".to_string())
+        );
+        assert!(
+            cfg.resolve_admin_bind_addr_from(|k| match k {
+                "SUPERCELL_ADMIN_ADDRESS" => Some("not-an-ip".to_string()),
+                _ => None,
+            })
+            .is_err()
+        );
+        cfg.admin_bind_addr = None;
+        assert_eq!(
+            cfg.resolve_admin_bind_addr_from(|_| Some("0.0.0.0".to_string()))
+                .unwrap(),
+            None
+        );
     }
 }

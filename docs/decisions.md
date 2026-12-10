@@ -15,7 +15,7 @@
 - **JSBSim read-time stall bound** — Runtime read timeout is intentionally bounded (`2s`) to reduce whole-tick stall amplification.
 - **Manual override signaling in DIS appearance** — Air appearance `is_frozen` bit is used to signal manual override active for bridged ownship.
 - **Simulation heartbeat watchdog** — Removed local `/tmp/supercell-alive` file; HTTP admin endpoint handles `GET /health`.
-- **LA-CAL UUID generation** — `SystemID` and `SubsystemID` are dynamically generated via UUIDv5 by default using names and namespaces, removing the need for manual configuration of raw UUID strings while still allowing overrides.
+- **LA-CAL UUID generation** — `SystemID`, `SubsystemID`, `MissionID`, and `ServiceID` are dynamically generated via UUIDv5 using configured or resolved names and the resolved namespace, removing the need for manual configuration of raw UUID strings while still allowing explicit `SystemID` / `SubsystemID` overrides.
 - **OWP connection isolation** — Ready LA-CAL configuration starts a dedicated background Tokio runtime so WebSocket connection attempts, reconnect delays, and network failures do not block or crash the simulation loop.
 - **Latest-state OWP handoff** — The OWP manager receives entity updates through a latest-value watch channel, retaining only the newest `EntityState` instead of queuing every simulation tick.
 
